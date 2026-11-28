@@ -1158,11 +1158,21 @@ export default function QuoteDetail() {
                               {" · "}
                               {link.currency} {Number(link.amount).toLocaleString()}
                               {" · "}
-                              {link.status === "PAID" ? "已付" : "待付"}
+                              {link.status === "PAID"
+                                ? "已付"
+                                : link.status === "DISABLED"
+                                  ? "已停用"
+                                  : "待付"}
                             </span>
                           </div>
                           <div className="flex items-center gap-1 flex-shrink-0">
-                            {link.status !== "PAID" && (
+                            {/* After deposit_paid, do not share leftover full/deposit links (double-charge risk). */}
+                            {link.status === "UNPAID" &&
+                              (((quote as any).paymentStatus === "deposit_paid" &&
+                                link.kind === "balance") ||
+                                ((quote as any).paymentStatus !== "deposit_paid" &&
+                                  (quote as any).paymentStatus !== "fully_paid" &&
+                                  (link.kind === "deposit" || link.kind === "full"))) && (
                               <>
                                 <button
                                   onClick={() => copyPaymentLink(link.url)}

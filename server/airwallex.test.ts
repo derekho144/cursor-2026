@@ -9,7 +9,11 @@ import {
   suggestPaymentKind,
   verifyAirwallexWebhookSignature,
 } from "./airwallex";
-import { buildQuotePaymentPatch } from "./airwallexPayment";
+import {
+  airwallexApplyConflictReason,
+  buildQuotePaymentPatch,
+  isAirwallexUnpaidLinkShareable,
+} from "./airwallexPayment";
 
 describe("Airwallex payment amounts", () => {
   it("computes percent deposit", () => {
@@ -77,6 +81,73 @@ describe("Airwallex payment amounts", () => {
         5000
       )
     ).toBe("deposit");
+  });
+});
+
+describe("airwallexApplyConflictReason", () => {
+  it("blocks any kind once fully_paid", () => {
+    expect(airwallexApplyConflictReason("fully_paid", "deposit")).toBe(
+      "already_fully_paid"
+    );
+    expect(airwallexApplyConflictReason("fully_paid", "balance")).toBe(
+      "already_fully_paid"
+    );
+    expect(airwallexApplyConflictReason("fully_paid", "full")).toBe(
+      "already_fully_paid"
+    );
+  });
+
+  it("blocks full after deposit_paid (prevents deposit overwrite / double charge)", () => {
+    expect(airwallexApplyConflictReason("deposit_paid", "full")).toBe(
+      "full_after_deposit_paid"
+    );
+    expect(airwallexApplyConflictReason("deposit_paid", "balance")).toBeNull();
+    expect(airwallexApplyConflictReason("unpaid", "full")).toBeNull();
+    expect(airwallexApplyConflictReason("unpaid", "deposit")).toBeNull();
+  });
+});
+
+describe("isAirwallexUnpaidLinkShareable", () => {
+  it("allows deposit and full while unpaid", () => {
+    expect(
+      isAirwallexUnpaidLinkShareable("unpaid", { status: "UNPAID", kind: "deposit" })
+    ).toBe(true);
+    expect(
+      isAirwallexUnpaidLinkShareable("unpaid", { status: "UNPAID", kind: "full" })
+    ).toBe(true);
+    expect(
+      isAirwallexUnpaidLinkShareable("unpaid", { status: "UNPAID", kind: "balance" })
+    ).toBe(false);
+  });
+
+  it("only allows balance after deposit_paid (blocks leftover full)", () => {
+    expect(
+      isAirwallexUnpaidLinkShareable("deposit_paid", {
+        status: "UNPAID",
+        kind: "full",
+      })
+    ).toBe(false);
+    expect(
+      isAirwallexUnpaidLinkShareable("deposit_paid", {
+        status: "UNPAID",
+        kind: "deposit",
+      })
+    ).toBe(false);
+    expect(
+      isAirwallexUnpaidLinkShareable("deposit_paid", {
+        status: "UNPAID",
+        kind: "balance",
+      })
+    ).toBe(true);
+  });
+
+  it("blocks all unpaid links once fully_paid", () => {
+    expect(
+      isAirwallexUnpaidLinkShareable("fully_paid", {
+        status: "UNPAID",
+        kind: "balance",
+      })
+    ).toBe(false);
   });
 });
 

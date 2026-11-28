@@ -8,7 +8,9 @@ import {
 import { getDb } from "./db";
 import {
   createAirwallexPaymentLink,
+  deactivateAirwallexPaymentLink,
   inferPaymentKindForQuote,
+  isAirwallexConfigured,
   listRecentSucceededPaymentIntents,
   paymentAmountForKind,
   paymentKindLabel,
@@ -308,6 +310,82 @@ export async function markAirwallexLinkPaid(input: {
   return getAirwallexPaymentLinkByAirwallexId(input.airwallexId);
 }
 
+/**
+ * Whether staff should still Copy/Open an UNPAID link given quote paymentStatus.
+ * After deposit_paid, lingering full/deposit links must not be shared.
+ */
+export function isAirwallexUnpaidLinkShareable(
+  paymentStatus: string | null | undefined,
+  link: { status?: string | null; kind?: string | null }
+): boolean {
+  if (String(link.status || "").toUpperCase() !== "UNPAID") return false;
+  const status = paymentStatus || "unpaid";
+  if (status === "fully_paid") return false;
+  if (status === "deposit_paid") return link.kind === "balance";
+  // unpaid: deposit or full are intentional client choices; balance is premature
+  return link.kind === "deposit" || link.kind === "full";
+}
+
+/** Reject applying a payment kind that would clobber or double-charge. */
+export function airwallexApplyConflictReason(
+  paymentStatus: string | null | undefined,
+  kind: AirwallexPaymentLinkKind
+): string | null {
+  if (paymentStatus === "fully_paid") return "already_fully_paid";
+  if (kind === "full" && paymentStatus === "deposit_paid") {
+    return "full_after_deposit_paid";
+  }
+  return null;
+}
+
+/**
+ * After one link is paid, stop customers paying on other UNPAID links for the
+ * same quote (e.g. deposit+full both live → double charge). Best-effort:
+ * payment already succeeded, so remote failures are logged not thrown.
+ */
+export async function deactivateSiblingUnpaidAirwallexLinks(input: {
+  quoteId: number;
+  exceptAirwallexId?: string;
+}): Promise<{ deactivated: number }> {
+  if (!input.quoteId || input.quoteId <= 0) return { deactivated: 0 };
+
+  const links = await listAirwallexPaymentLinksForQuote(input.quoteId);
+  const siblings = links.filter(
+    (l) =>
+      String(l.status || "").toUpperCase() === "UNPAID" &&
+      (!input.exceptAirwallexId || l.airwallexId !== input.exceptAirwallexId)
+  );
+  if (siblings.length === 0) return { deactivated: 0 };
+
+  const configured = isAirwallexConfigured();
+  let deactivated = 0;
+
+  for (const link of siblings) {
+    if (configured) {
+      try {
+        await deactivateAirwallexPaymentLink(link.airwallexId);
+      } catch (err) {
+        console.error(
+          `[Airwallex] Failed to deactivate sibling link ${link.airwallexId} for quote ${input.quoteId}:`,
+          err
+        );
+        continue;
+      }
+    }
+
+    const db = await getDb();
+    if (db) {
+      await db
+        .update(airwallexPaymentLinks)
+        .set({ status: "DISABLED" })
+        .where(eq(airwallexPaymentLinks.airwallexId, link.airwallexId));
+      deactivated += 1;
+    }
+  }
+
+  return { deactivated };
+}
+
 /** Resolve quote + kind + amount from webhook / payment_link.paid payload. */
 export async function resolveAirwallexPaymentNotification(
   notification: AirwallexPaymentNotification
@@ -430,11 +508,9 @@ export async function applyAirwallexPaymentToQuote(input: {
     };
   }
 
-  if (input.kind === "deposit" && quote.paymentStatus === "fully_paid") {
-    return { applied: false, reason: "already_fully_paid", quoteId: quote.id };
-  }
-  if (input.kind === "balance" && quote.paymentStatus === "fully_paid") {
-    return { applied: false, reason: "already_fully_paid", quoteId: quote.id };
+  const conflict = airwallexApplyConflictReason(quote.paymentStatus, input.kind);
+  if (conflict) {
+    return { applied: false, reason: conflict, quoteId: quote.id };
   }
 
   const patch = buildQuotePaymentPatch({
@@ -464,6 +540,19 @@ export async function applyAirwallexPaymentToQuote(input: {
       paymentNotes: patch.paymentNotes,
     })
     .where(eq(quotesTable.id, input.quoteId));
+
+  // Kill other live links so the customer cannot pay deposit+full (or extra).
+  try {
+    await deactivateSiblingUnpaidAirwallexLinks({
+      quoteId: input.quoteId,
+      exceptAirwallexId: input.paymentLinkId,
+    });
+  } catch (err) {
+    console.error(
+      `[Airwallex] Sibling link cleanup failed for quote ${input.quoteId}:`,
+      err
+    );
+  }
 
   if (patch.paymentStatus === "fully_paid" && quote.clientId) {
     try {
