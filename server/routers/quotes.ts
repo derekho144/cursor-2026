@@ -835,10 +835,22 @@ export const quotesRouter = router({
         }
       }
 
-      // 當狀態改為 accepted 時，自動同步會員等級（本年累計；會員制按年度）
-      if (input.status === "accepted") {
-        const quote = await getQuoteById(id);
-        const clientId = (quote as any)?.clientId;
+      // Membership is YTD accepted spend — resync on any status change (accept or
+      // leave-accepted) and on total edits while the quote remains accepted.
+      // Otherwise reject/delete/edit leaves inflated clientMemberships tiers.
+      const quoteAfter = await getQuoteById(id);
+      const totalsTouched =
+        items !== undefined ||
+        total !== undefined ||
+        subtotal !== undefined ||
+        discountAmount !== undefined ||
+        discountPercent !== undefined;
+      const shouldResyncLoyalty =
+        input.status !== undefined ||
+        (totalsTouched && quoteAfter?.status === "accepted");
+
+      if (shouldResyncLoyalty) {
+        const clientId = (quoteAfter as any)?.clientId ?? null;
         if (clientId) {
           try {
             const membership = await resyncClientMembershipFromQuotes(clientId);
@@ -849,23 +861,24 @@ export const quotesRouter = router({
             console.error("[Loyalty] Auto-sync failed:", err);
           }
         }
-        // Offline conversion → Google Ads (accepted value)
-        if (quote) {
-          try {
-            const { scheduleQuoteAcceptedConversionUpload } = await import("../adsOfflineConversions");
-            scheduleQuoteAcceptedConversionUpload({
-              id: quote.id,
-              gclid: (quote as any).gclid,
-              gbraid: (quote as any).gbraid,
-              wbraid: (quote as any).wbraid,
-              total: quote.total as any,
-              currency: (quote as any).currency ?? "HKD",
-              createdAt: (quote as any).createdAt,
-              adsOfflineAcceptedUploadedAt: (quote as any).adsOfflineAcceptedUploadedAt,
-            });
-          } catch (err) {
-            console.warn("[Quote] Ads offline accepted schedule failed:", err);
-          }
+      }
+
+      // Offline conversion → Google Ads (accepted value)
+      if (input.status === "accepted" && quoteAfter) {
+        try {
+          const { scheduleQuoteAcceptedConversionUpload } = await import("../adsOfflineConversions");
+          scheduleQuoteAcceptedConversionUpload({
+            id: quoteAfter.id,
+            gclid: (quoteAfter as any).gclid,
+            gbraid: (quoteAfter as any).gbraid,
+            wbraid: (quoteAfter as any).wbraid,
+            total: quoteAfter.total as any,
+            currency: (quoteAfter as any).currency ?? "HKD",
+            createdAt: (quoteAfter as any).createdAt,
+            adsOfflineAcceptedUploadedAt: (quoteAfter as any).adsOfflineAcceptedUploadedAt,
+          });
+        } catch (err) {
+          console.warn("[Quote] Ads offline accepted schedule failed:", err);
         }
       }
 
@@ -875,7 +888,19 @@ export const quotesRouter = router({
   delete: protectedProcedure
     .input(z.object({ id: z.number() }))
     .mutation(async ({ input }) => {
+      const existing = await getQuoteById(input.id);
+      const clientId =
+        existing?.status === "accepted"
+          ? ((existing as any)?.clientId as number | null | undefined) ?? null
+          : null;
       await deleteQuote(input.id);
+      if (clientId) {
+        try {
+          await resyncClientMembershipFromQuotes(clientId);
+        } catch (err) {
+          console.error("[Loyalty] Post-delete sync failed:", err);
+        }
+      }
       return { success: true };
     }),
 

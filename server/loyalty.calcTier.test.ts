@@ -5,6 +5,21 @@
 import { describe, it, expect } from "vitest";
 import { calcTier, LOYALTY_TIERS } from "./db";
 
+/** Mirrors loyalty.syncAll client-id union (accepted YTD ∪ existing memberships). */
+function membershipSyncClientIds(
+  acceptedClientIds: Array<number | null | undefined>,
+  membershipClientIds: Array<number | null | undefined>
+): number[] {
+  const ids = new Set<number>();
+  for (const id of acceptedClientIds) {
+    if (id) ids.add(id);
+  }
+  for (const id of membershipClientIds) {
+    if (id) ids.add(id);
+  }
+  return [...ids];
+}
+
 describe("LOYALTY_TIERS", () => {
   it("should have 4 tiers defined", () => {
     expect(Object.keys(LOYALTY_TIERS)).toHaveLength(4);
@@ -65,5 +80,15 @@ describe("calcTier", () => {
 
   it("should return black_diamond for very large spend", () => {
     expect(calcTier(999999999)).toBe("black_diamond");
+  });
+});
+
+describe("membershipSyncClientIds", () => {
+  it("includes membership-only clients so inflated zero-YTD rows can heal", () => {
+    expect(membershipSyncClientIds([1, 2], [2, 3]).sort()).toEqual([1, 2, 3]);
+  });
+
+  it("still syncs when no accepted YTD clients remain", () => {
+    expect(membershipSyncClientIds([], [9])).toEqual([9]);
   });
 });

@@ -96,10 +96,24 @@ export const loyaltyRouter = router({
       )
       .groupBy(quotes.clientId);
 
-    let synced = 0;
+    // Also resync every existing membership row — otherwise clients whose last
+    // accepted quote was rejected/deleted keep inflated totalSpend/tier forever
+    // (they no longer appear in the accepted-YTD query above).
+    const membershipRows = await db
+      .select({ clientId: clientMemberships.clientId })
+      .from(clientMemberships);
+
+    const clientIds = new Set<number>();
     for (const row of clientRows) {
-      if (!row.clientId) continue;
-      await resyncClientMembershipFromQuotes(row.clientId, year);
+      if (row.clientId) clientIds.add(row.clientId);
+    }
+    for (const row of membershipRows) {
+      if (row.clientId) clientIds.add(row.clientId);
+    }
+
+    let synced = 0;
+    for (const clientId of clientIds) {
+      await resyncClientMembershipFromQuotes(clientId, year);
       synced++;
     }
     return { synced, year, basis: "calendar_year" as const };
