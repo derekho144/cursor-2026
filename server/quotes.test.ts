@@ -37,6 +37,7 @@ vi.mock("./db", () => ({
   savePro360Cookies: vi.fn().mockResolvedValue(undefined),
   getHelloTobyCookies: vi.fn().mockResolvedValue(null),
   saveHelloTobyCookies: vi.fn().mockResolvedValue(undefined),
+  touchHelloTobyCookiesUpdatedAt: vi.fn().mockResolvedValue(undefined),
   getPlatformEfficiency: vi.fn().mockResolvedValue([]),
   upsertClientFromQuote: vi.fn().mockResolvedValue({ id: 1, name: "Test Client" }),
   listRecentAdsWhatsappClicks: vi.fn().mockResolvedValue([
@@ -376,7 +377,7 @@ describe("adExpenses router", () => {
     await expect(caller.adExpenses.triggerAutoSync({ platform: "hellotoby" })).rejects.toThrow();
   });
 
-  it("probeStoredHelloTobySession touches cookies when live ok", async () => {
+  it("probeStoredHelloTobySession touches updatedAt only when live ok", async () => {
     const db = await import("./db");
     const scrapers = await import("./scrapers/hellotoby");
     const cookiesJson = JSON.stringify([
@@ -384,6 +385,8 @@ describe("adExpenses router", () => {
       { name: "nfsession", value: "ses", domain: ".hellotoby.com" },
     ]);
     vi.mocked(db.getHelloTobyCookies).mockResolvedValueOnce(cookiesJson);
+    vi.mocked(db.touchHelloTobyCookiesUpdatedAt).mockClear();
+    vi.mocked(db.saveHelloTobyCookies).mockClear();
     vi.mocked(scrapers.probeHelloTobySession).mockResolvedValueOnce({
       ok: true,
       error: null,
@@ -400,7 +403,9 @@ describe("adExpenses router", () => {
     expect(result.ok).toBe(true);
     expect(result.remainCredit).toBe(42);
     expect(result.touchedAt).toBeTruthy();
-    expect(db.saveHelloTobyCookies).toHaveBeenCalledWith(cookiesJson);
+    expect(db.touchHelloTobyCookiesUpdatedAt).toHaveBeenCalledOnce();
+    // Must not rewrite the pre-probe cookie snapshot (can clobber a fresher save).
+    expect(db.saveHelloTobyCookies).not.toHaveBeenCalled();
   });
 
   it("probeStoredHelloTobySession does not touch cookies when live fail", async () => {
@@ -411,6 +416,7 @@ describe("adExpenses router", () => {
     ]);
     vi.mocked(db.getHelloTobyCookies).mockResolvedValueOnce(cookiesJson);
     vi.mocked(db.saveHelloTobyCookies).mockClear();
+    vi.mocked(db.touchHelloTobyCookiesUpdatedAt).mockClear();
     vi.mocked(scrapers.probeHelloTobySession).mockResolvedValueOnce({
       ok: false,
       error: "請登錄后再執行",
@@ -427,6 +433,7 @@ describe("adExpenses router", () => {
     expect(result.ok).toBe(false);
     expect(result.touchedAt).toBeNull();
     expect(db.saveHelloTobyCookies).not.toHaveBeenCalled();
+    expect(db.touchHelloTobyCookiesUpdatedAt).not.toHaveBeenCalled();
   });
 });
 

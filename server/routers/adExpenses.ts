@@ -23,6 +23,7 @@ import {
   savePlatformCredential,
   savePro360Cookies,
   saveHelloTobyCookies,
+  touchHelloTobyCookiesUpdatedAt,
   updateAdPlatformSyncStatus,
   upsertAdExpense,
   upsertAdPlatformConfig,
@@ -218,9 +219,10 @@ export const adExpensesRouter = router({
     const probe = await probeHelloTobySession(cookiesJson);
     let touchedAt: string | null = null;
     // Live-ok sessions are still valid even if cookies look "old" — bump updatedAt
-    // so the UI age heuristic stops claiming expiry after a successful probe.
+    // only (do NOT rewrite cookiesJson). Re-saving the pre-probe snapshot can
+    // clobber a fresher session pasted concurrently during the HTTP probe.
     if (probe.ok) {
-      await saveHelloTobyCookies(cookiesJson);
+      await touchHelloTobyCookiesUpdatedAt();
       touchedAt = new Date().toISOString();
     }
     return {

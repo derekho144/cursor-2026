@@ -1080,6 +1080,21 @@ export async function saveHelloTobyCookies(
     });
 }
 
+/**
+ * Bump HelloToby session `updatedAt` without rewriting encrypted cookies.
+ * Used after a successful live probe so the UI age heuristic refreshes —
+ * must not call saveHelloTobyCookies with a pre-probe snapshot (that can
+ * overwrite a fresher session saved concurrently).
+ */
+export async function touchHelloTobyCookiesUpdatedAt(): Promise<void> {
+  const db = await getDb();
+  if (!db) throw new Error("DB not available");
+  await db
+    .update(platformCredentials)
+    .set({ updatedAt: new Date() })
+    .where(eq(platformCredentials.platform, "hellotoby"));
+}
+
 export async function getHelloTobyCookies(): Promise<string | null> {
   const db = await getDb();
   if (!db) return null;
