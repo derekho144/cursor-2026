@@ -5,6 +5,7 @@ import {
   computeQuoteDepositAmount,
   inferPaymentKindForQuote,
   paymentAmountForKind,
+  reconcilePaymentFieldsForTotal,
   roundMoney,
   suggestPaymentKind,
   verifyAirwallexWebhookSignature,
@@ -77,6 +78,63 @@ describe("Airwallex payment amounts", () => {
         5000
       )
     ).toBe("deposit");
+  });
+});
+
+describe("reconcilePaymentFieldsForTotal", () => {
+  it("demotes fully_paid to deposit_paid when total rises above paid (full payment)", () => {
+    const patch = reconcilePaymentFieldsForTotal({
+      total: 15000,
+      depositPaidAmount: "10000",
+      balancePaidAmount: null,
+    });
+    expect(patch.paymentStatus).toBe("deposit_paid");
+    expect(patch.depositPaidAmount).toBe("10000");
+    expect(patch.balancePaidAmount).toBeNull();
+    expect(
+      paymentAmountForKind(
+        { total: 15000, depositPaidAmount: patch.depositPaidAmount },
+        "balance"
+      )
+    ).toBe(5000);
+  });
+
+  it("consolidates deposit+balance when total rises so balance-due stays correct", () => {
+    const patch = reconcilePaymentFieldsForTotal({
+      total: 15000,
+      depositPaidAmount: "5000",
+      balancePaidAmount: "5000",
+    });
+    expect(patch.paymentStatus).toBe("deposit_paid");
+    expect(patch.depositPaidAmount).toBe("10000");
+    expect(patch.balancePaidAmount).toBeNull();
+    expect(patch.clearBalancePaidAt).toBe(true);
+    expect(
+      paymentAmountForKind(
+        { total: 15000, depositPaidAmount: patch.depositPaidAmount },
+        "balance"
+      )
+    ).toBe(5000);
+  });
+
+  it("promotes deposit_paid to fully_paid when total falls to or below paid", () => {
+    const patch = reconcilePaymentFieldsForTotal({
+      total: 4000,
+      depositPaidAmount: "5000",
+      balancePaidAmount: null,
+    });
+    expect(patch.paymentStatus).toBe("fully_paid");
+    expect(patch.depositPaidAmount).toBe("5000");
+  });
+
+  it("keeps unpaid when nothing recorded", () => {
+    const patch = reconcilePaymentFieldsForTotal({
+      total: 12000,
+      depositPaidAmount: null,
+      balancePaidAmount: null,
+    });
+    expect(patch.paymentStatus).toBe("unpaid");
+    expect(patch.depositPaidAmount).toBeNull();
   });
 });
 

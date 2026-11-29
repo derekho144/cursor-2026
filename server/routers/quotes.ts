@@ -35,7 +35,11 @@ import {
 import { resyncClientMembershipFromQuotes } from "../db";
 import { SERVICE_TYPE_LABELS } from "./quotePdfKit";
 import { renderQuotePdfLikePrint } from "./quotePdf";
-import { isAirwallexConfigured } from "../airwallex";
+import {
+  isAirwallexConfigured,
+  reconcilePaymentFieldsForTotal,
+  roundMoney,
+} from "../airwallex";
 import {
   extractQuoteShootFeatures,
   formatTeamFromStructured,
@@ -713,8 +717,16 @@ export const quotesRouter = router({
       const contentFields = ["clientName", "serviceType", "shootingDate", "shootingEndDate", "shootingLocation", "items", "subtotal", "discountPercent", "discountAmount", "total", "depositPercent", "equipment", "team", "shootHours", "shotCount", "durationPackage", "crewPhotographers", "crewAssistants", "crewVideographers", "crewOthers", "deliveryMethod", "validUntil", "notes"];
       const hasContentChange = contentFields.some((f) => f in input);
 
-      const existingForReconcile =
-        items !== undefined ? await getQuoteById(id) : null;
+      const totalMayChange =
+        items !== undefined ||
+        total !== undefined ||
+        subtotal !== undefined ||
+        discountAmount !== undefined ||
+        discountPercent !== undefined;
+
+      const existingForReconcile = totalMayChange
+        ? await getQuoteById(id)
+        : null;
       let finalItems = items;
       let reconciledTotals: ReturnType<typeof reconcileQuoteItemsAndTotals> | null =
         null;
@@ -775,6 +787,31 @@ export const quotesRouter = router({
         });
       }
 
+      let paymentReconcilePatch: Record<string, unknown> = {};
+      if (existingForReconcile && totalMayChange) {
+        const nextTotal = roundMoney(
+          reconciledTotals
+            ? reconciledTotals.total
+            : total !== undefined
+              ? total
+              : Number(existingForReconcile.total) || 0
+        );
+        const prevTotal = roundMoney(Number(existingForReconcile.total) || 0);
+        if (nextTotal !== prevTotal) {
+          const reconciled = reconcilePaymentFieldsForTotal({
+            total: nextTotal,
+            depositPaidAmount: (existingForReconcile as any).depositPaidAmount,
+            balancePaidAmount: (existingForReconcile as any).balancePaidAmount,
+          });
+          paymentReconcilePatch = {
+            paymentStatus: reconciled.paymentStatus,
+            depositPaidAmount: reconciled.depositPaidAmount,
+            balancePaidAmount: reconciled.balancePaidAmount,
+            ...(reconciled.clearBalancePaidAt ? { balancePaidAt: null } : {}),
+          };
+        }
+      }
+
       const result = await updateQuote(id, {
         ...rest,
         ...enrichedPatch,
@@ -813,6 +850,7 @@ export const quotesRouter = router({
         ...(depositPercent !== undefined && { depositPercent: String(depositPercent) }),
         ...(depositMode !== undefined && { depositMode }),
         ...(depositFixedAmount !== undefined && { depositFixedAmount: depositFixedAmount != null ? String(depositFixedAmount) : null }),
+        ...paymentReconcilePatch,
         ...(finalItems && {
           items: finalItems.map((item) => ({
             description: item.description,

@@ -60,6 +60,55 @@ export function computeQuoteBalanceAmount(
   return roundMoney(Math.max(0, total - depositPaid));
 }
 
+export type QuotePaymentStatus = "unpaid" | "deposit_paid" | "fully_paid";
+
+/**
+ * After a quote total changes, recompute paymentStatus from recorded paid sums.
+ * When demoting from fully_paid with both deposit+balance recorded, consolidate
+ * into depositPaidAmount so balance-due / receivables math stays correct.
+ */
+export function reconcilePaymentFieldsForTotal(input: {
+  total: string | number;
+  depositPaidAmount?: string | number | null;
+  balancePaidAmount?: string | number | null;
+}): {
+  paymentStatus: QuotePaymentStatus;
+  depositPaidAmount: string | null;
+  balancePaidAmount: string | null;
+  clearBalancePaidAt: boolean;
+} {
+  const total = roundMoney(Number(input.total) || 0);
+  const deposit = Math.max(0, Number(input.depositPaidAmount ?? 0) || 0);
+  const balance = Math.max(0, Number(input.balancePaidAmount ?? 0) || 0);
+  const paid = roundMoney(deposit + balance);
+
+  if (paid <= 0) {
+    return {
+      paymentStatus: "unpaid",
+      depositPaidAmount: null,
+      balancePaidAmount: null,
+      clearBalancePaidAt: true,
+    };
+  }
+
+  if (paid >= total) {
+    return {
+      paymentStatus: "fully_paid",
+      depositPaidAmount: deposit > 0 ? String(roundMoney(deposit)) : String(paid),
+      balancePaidAmount: balance > 0 ? String(roundMoney(balance)) : null,
+      clearBalancePaidAt: balance <= 0,
+    };
+  }
+
+  // Partial relative to new total: one paid bucket so outstanding = total - deposit.
+  return {
+    paymentStatus: "deposit_paid",
+    depositPaidAmount: String(paid),
+    balancePaidAmount: null,
+    clearBalancePaidAt: true,
+  };
+}
+
 export function suggestPaymentKind(quote: {
   paymentStatus?: string | null;
   total: string | number;
