@@ -2520,6 +2520,44 @@ export function calcTier(totalSpend: number): LoyaltyTier {
 }
 
 /**
+ * Deal instant for winback idle window.
+ * Prefer signedAt (accept); else createdAt. Never quotes.updatedAt — that column is
+ * onUpdateNow and CRM edits would reset the 12–13 month window.
+ */
+export function quoteDealAt(quote: {
+  signedAt?: Date | string | null;
+  createdAt: Date | string;
+}): Date {
+  if (quote.signedAt != null && String(quote.signedAt).trim() !== "") {
+    const signed = new Date(quote.signedAt);
+    if (Number.isFinite(signed.getTime())) return signed;
+  }
+  return new Date(quote.createdAt);
+}
+
+/** True when lastDealAt falls in the exclusive 12–13 month winback window. */
+export function isInWinbackWindow(lastDealAt: Date, now: Date = new Date()): boolean {
+  const twelveMonthsAgo = new Date(now);
+  twelveMonthsAgo.setMonth(twelveMonthsAgo.getMonth() - 12);
+  const thirteenMonthsAgo = new Date(now);
+  thirteenMonthsAgo.setMonth(thirteenMonthsAgo.getMonth() - 13);
+  return lastDealAt <= twelveMonthsAgo && lastDealAt >= thirteenMonthsAgo;
+}
+
+/** Latest deal instant across accepted quotes for one client. */
+export function clientLastDealAt(
+  deals: Array<{ signedAt?: Date | string | null; createdAt: Date | string }>
+): Date | null {
+  if (deals.length === 0) return null;
+  let max = quoteDealAt(deals[0]!);
+  for (let i = 1; i < deals.length; i++) {
+    const at = quoteDealAt(deals[i]!);
+    if (at > max) max = at;
+  }
+  return max;
+}
+
+/**
  * 會員制：指定年度已接受報價合計（預設今年）。
  * 有拍攝日按拍攝年；無拍攝日按開單年（與 Dashboard 成交歸屬一致）。
  */
@@ -2907,13 +2945,15 @@ export async function getClientsForWinbackEmail() {
   const thirteenMonthsAgo = new Date();
   thirteenMonthsAgo.setMonth(thirteenMonthsAgo.getMonth() - 13);
 
-  // 找出最後成交日期在 12-13 個月前的客戶（只觸發一次窗口）
+  // Last deal = MAX(COALESCE(signedAt, createdAt)) — not updatedAt (onUpdateNow).
+  // CRM edits on old accepted quotes must not reset / skip the 12–13 month window.
+  const lastDealExpr = sql`MAX(COALESCE(${quotes.signedAt}, ${quotes.createdAt}))`;
   const rows = await db
     .select({
       clientId: quotes.clientId,
       clientName: sql<string>`MIN(${quotes.clientName})`,
       clientEmail: sql<string>`MIN(${quotes.clientEmail})`,
-      lastDealAt: sql<Date>`MAX(${quotes.updatedAt})`,
+      lastDealAt: sql<Date>`MAX(COALESCE(${quotes.signedAt}, ${quotes.createdAt}))`,
     })
     .from(quotes)
     .where(
@@ -2927,8 +2967,8 @@ export async function getClientsForWinbackEmail() {
     .groupBy(quotes.clientId)
     .having(
       and(
-        sql`MAX(${quotes.updatedAt}) <= ${twelveMonthsAgo}`,
-        sql`MAX(${quotes.updatedAt}) >= ${thirteenMonthsAgo}`
+        sql`${lastDealExpr} <= ${twelveMonthsAgo}`,
+        sql`${lastDealExpr} >= ${thirteenMonthsAgo}`
       )
     );
 
