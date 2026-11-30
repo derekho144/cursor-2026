@@ -46,6 +46,7 @@ import {
   type QuoteLineItemCategory,
 } from "../../shared/quoteLineItemKind";
 import { computeQuoteTotalsFromItems } from "../../shared/quoteTotals";
+import { wouldClearAcceptedShootDate } from "../../shared/quoteDate";
 import {
   createQuoteAirwallexPaymentLink,
   listAirwallexPaymentLinksForQuote,
@@ -713,8 +714,38 @@ export const quotesRouter = router({
       const contentFields = ["clientName", "serviceType", "shootingDate", "shootingEndDate", "shootingLocation", "items", "subtotal", "discountPercent", "discountAmount", "total", "depositPercent", "equipment", "team", "shootHours", "shotCount", "durationPackage", "crewPhotographers", "crewAssistants", "crewVideographers", "crewOthers", "deliveryMethod", "validUntil", "notes"];
       const hasContentChange = contentFields.some((f) => f in input);
 
-      const existingForReconcile =
-        items !== undefined ? await getQuoteById(id) : null;
+      const needsExisting =
+        items !== undefined ||
+        "shootingDate" in input ||
+        shootHours !== undefined ||
+        shotCount !== undefined ||
+        input.crewPhotographers !== undefined ||
+        input.crewAssistants !== undefined ||
+        input.crewVideographers !== undefined ||
+        input.crewOthers !== undefined ||
+        input.team !== undefined ||
+        input.notes !== undefined;
+      const existingForReconcile = needsExisting ? await getQuoteById(id) : null;
+
+      // Accepted quotes with a real shoot date must not clear it — ICS feed
+      // would drop the Google Calendar booking while the dashboard still shows
+      // the deal via signedAt/createdAt on the wrong day.
+      if (
+        existingForReconcile &&
+        wouldClearAcceptedShootDate({
+          currentStatus: existingForReconcile.status,
+          nextStatus: input.status,
+          currentShootingDate: existingForReconcile.shootingDate,
+          nextShootingDate: input.shootingDate,
+          shootingDateInPatch: "shootingDate" in input,
+        })
+      ) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message:
+            "已接受報價不可清空拍攝日期（Google 日曆預約會消失）。請改期，或先將狀態改為已拒絕／已過期。",
+        });
+      }
       let finalItems = items;
       let reconciledTotals: ReturnType<typeof reconcileQuoteItemsAndTotals> | null =
         null;

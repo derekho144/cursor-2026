@@ -5,6 +5,7 @@ import {
   isValidQuoteDateRange,
   normalizeShootDateSpan,
   nextQuoteYmd,
+  wouldClearAcceptedShootDate,
 } from "../shared/quoteDate";
 
 describe("quote date range", () => {
@@ -39,5 +40,63 @@ describe("quote date range", () => {
       "2026-10-19",
     ]);
     expect(nextQuoteYmd("2026-10-19")).toBe("2026-10-20");
+  });
+});
+
+describe("wouldClearAcceptedShootDate", () => {
+  it("blocks clearing a real shoot date while remaining accepted", () => {
+    expect(
+      wouldClearAcceptedShootDate({
+        currentStatus: "accepted",
+        currentShootingDate: "2026-12-05",
+        nextShootingDate: "",
+        shootingDateInPatch: true,
+      })
+    ).toBe(true);
+  });
+
+  it("allows reschedule to another valid date", () => {
+    expect(
+      wouldClearAcceptedShootDate({
+        currentStatus: "accepted",
+        currentShootingDate: "2026-12-05",
+        nextShootingDate: "2026-12-12",
+        shootingDateInPatch: true,
+      })
+    ).toBe(false);
+  });
+
+  it("allows clear when leaving accepted (reject/expire)", () => {
+    expect(
+      wouldClearAcceptedShootDate({
+        currentStatus: "accepted",
+        nextStatus: "rejected",
+        currentShootingDate: "2026-12-05",
+        nextShootingDate: "",
+        shootingDateInPatch: true,
+      })
+    ).toBe(false);
+  });
+
+  it("ignores patches that do not touch shootingDate", () => {
+    expect(
+      wouldClearAcceptedShootDate({
+        currentStatus: "accepted",
+        currentShootingDate: "2026-12-05",
+        nextShootingDate: "",
+        shootingDateInPatch: false,
+      })
+    ).toBe(false);
+  });
+
+  it("allows clear on draft/sent quotes", () => {
+    expect(
+      wouldClearAcceptedShootDate({
+        currentStatus: "sent",
+        currentShootingDate: "2026-12-05",
+        nextShootingDate: "",
+        shootingDateInPatch: true,
+      })
+    ).toBe(false);
   });
 });

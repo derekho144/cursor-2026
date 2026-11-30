@@ -20,6 +20,26 @@ export function normalizeQuoteDateYmd(value?: string | null): string | null {
   return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : null;
 }
 
+/**
+ * True when a patch would clear a real shoot date while the quote remains
+ * accepted. Google ICS feed drops those bookings; dashboard signedAt/createdAt
+ * fallback would still show them on the wrong day.
+ */
+export function wouldClearAcceptedShootDate(input: {
+  currentStatus?: string | null;
+  nextStatus?: string | null;
+  currentShootingDate?: string | null;
+  nextShootingDate?: string | null;
+  shootingDateInPatch: boolean;
+}): boolean {
+  if (!input.shootingDateInPatch) return false;
+  const status = input.nextStatus ?? input.currentStatus;
+  if (status !== "accepted") return false;
+  const prev = normalizeQuoteDateYmd(input.currentShootingDate);
+  const next = normalizeQuoteDateYmd(input.nextShootingDate);
+  return Boolean(prev && !next);
+}
+
 /** Next calendar day (UTC date arithmetic) for exclusive ICS DTEND. */
 export function nextQuoteYmd(ymd: string): string {
   const [y, m, d] = ymd.split("-").map(Number);
