@@ -8,7 +8,10 @@ import {
 import { getDb } from "./db";
 import {
   createAirwallexPaymentLink,
+  deactivateAirwallexPaymentLink,
   inferPaymentKindForQuote,
+  isAirwallexConfigured,
+  isBalanceLinkMissingDepositPaid,
   listRecentSucceededPaymentIntents,
   paymentAmountForKind,
   paymentKindLabel,
@@ -96,6 +99,61 @@ export async function getAirwallexPaymentLinkByAirwallexId(
     .where(eq(airwallexPaymentLinks.airwallexId, airwallexId))
     .limit(1);
   return row ?? null;
+}
+
+/**
+ * Deactivate live UNPAID Airwallex links for a quote (optionally by kind).
+ * Calls Airwallex deactivate when configured, then marks local rows DISABLED.
+ * Fail-closed: throws if any remote deactivate fails so callers can abort writes.
+ */
+export async function deactivateUnpaidAirwallexLinksForQuote(
+  quoteId: number,
+  opts?: { kinds?: AirwallexPaymentLinkKind[] }
+): Promise<{ deactivated: number }> {
+  if (!quoteId || quoteId <= 0) return { deactivated: 0 };
+
+  const links = await listAirwallexPaymentLinksForQuote(quoteId);
+  const kindFilter = opts?.kinds?.length ? new Set(opts.kinds) : null;
+  const unpaid = links.filter((l) => {
+    if (String(l.status || "").toUpperCase() !== "UNPAID") return false;
+    if (kindFilter && !kindFilter.has(l.kind as AirwallexPaymentLinkKind)) {
+      return false;
+    }
+    return true;
+  });
+  if (unpaid.length === 0) return { deactivated: 0 };
+
+  const configured = isAirwallexConfigured();
+  const failures: string[] = [];
+
+  for (const link of unpaid) {
+    if (configured) {
+      try {
+        await deactivateAirwallexPaymentLink(link.airwallexId);
+      } catch (err) {
+        failures.push(
+          `${link.airwallexId}: ${err instanceof Error ? err.message : String(err)}`
+        );
+        continue;
+      }
+    }
+
+    const db = await getDb();
+    if (db) {
+      await db
+        .update(airwallexPaymentLinks)
+        .set({ status: "DISABLED" })
+        .where(eq(airwallexPaymentLinks.airwallexId, link.airwallexId));
+    }
+  }
+
+  if (failures.length > 0) {
+    throw new Error(
+      `無法停用 Airwallex 收款連結（${failures.length}/${unpaid.length}）: ${failures.join("; ")}`
+    );
+  }
+
+  return { deactivated: unpaid.length };
 }
 
 async function getAirwallexLinkByPaymentIntentId(
@@ -234,6 +292,10 @@ export async function createQuoteAirwallexPaymentLink(input: {
   }
 
   const kind = input.kind ?? suggestPaymentKind(quote);
+  // deposit_paid + empty depositPaidAmount → balance amount = total → ~1.5× collect.
+  if (kind === "balance" && isBalanceLinkMissingDepositPaid(quote)) {
+    throw new Error("請先填寫已付訂金金額再建立尾數連結");
+  }
   const amount = paymentAmountForKind(quote, kind);
   if (amount <= 0) throw new Error("Payment amount must be greater than zero");
 
@@ -430,10 +492,9 @@ export async function applyAirwallexPaymentToQuote(input: {
     };
   }
 
-  if (input.kind === "deposit" && quote.paymentStatus === "fully_paid") {
-    return { applied: false, reason: "already_fully_paid", quoteId: quote.id };
-  }
-  if (input.kind === "balance" && quote.paymentStatus === "fully_paid") {
+  // Any late pay after CRM already marks fully_paid (incl. kind=full) must not
+  // overwrite accounting — deposit/balance were guarded; full was not.
+  if (quote.paymentStatus === "fully_paid") {
     return { applied: false, reason: "already_fully_paid", quoteId: quote.id };
   }
 

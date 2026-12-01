@@ -48,6 +48,7 @@ import {
 import { computeQuoteTotalsFromItems } from "../../shared/quoteTotals";
 import {
   createQuoteAirwallexPaymentLink,
+  deactivateUnpaidAirwallexLinksForQuote,
   listAirwallexPaymentLinksForQuote,
   syncRecentAirwallexPayments,
 } from "../airwallexPayment";
@@ -1192,6 +1193,28 @@ ${itemsText}
     .mutation(async ({ input }) => {
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "資料庫連線失敗" });
+
+      // Manual bank/cash mark must kill live Airwallex URLs first — otherwise the
+      // customer can still pay a shared full/deposit link and double-charge.
+      // fully_paid → all UNPAID; deposit_paid → deposit+full (keep/allow balance).
+      try {
+        if (input.paymentStatus === "fully_paid") {
+          await deactivateUnpaidAirwallexLinksForQuote(input.id);
+        } else if (input.paymentStatus === "deposit_paid") {
+          await deactivateUnpaidAirwallexLinksForQuote(input.id, {
+            kinds: ["deposit", "full"],
+          });
+        }
+      } catch (err) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message:
+            err instanceof Error
+              ? err.message
+              : "無法停用收款連結，付款記錄未更新",
+        });
+      }
+
       await db
         .update(quotesTable)
         .set({
