@@ -25,6 +25,12 @@ import { runOutreachPipeline } from "./scrapers/pitchOutreach";
 import { runScheduledContentFactory, notifyDuePublishes } from "./linkedinContentFactory";
 import { buildWaTrackUrl } from "./_core/waTracking";
 import { buildReviewInviteEmail } from "./reviewInviteEmail";
+import {
+  claimFHJobForFirstEmail,
+  markFHJobFirstEmailSent,
+  releaseFHJobFirstEmailClaim,
+  resetStuckFHFirstEmailClaims,
+} from "./fhFirstEmailClaim";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
@@ -434,7 +440,7 @@ export async function runFHHighConfidenceBackfill(): Promise<void> {
       .select()
       .from(freehunterJobs)
       .where(
-        sql`(
+        sql`${freehunterJobs.firstEmailSentAt} IS NULL AND (
           (${freehunterJobs.status} = 'new' AND ${freehunterJobs.aiScore} >= 80
               AND (${freehunterJobs.clientEmail} IS NULL OR ${freehunterJobs.clientEmail} = ''))
           OR (${freehunterJobs.status} = 'email_fetched' AND ${freehunterJobs.aiScore} >= 80
@@ -495,19 +501,36 @@ export async function runFHHighConfidenceBackfill(): Promise<void> {
           console.warn(`[Scheduler] FH backfill: failed to create inquiry for job ${job.jobId}:`, inquiryErr);
         }
 
-        const sendResult = await sendFHFirstEmail(
-          email,
-          job.clientName || "",
-          job.title || "",
-          fhInquiryId,
-          job.description || ""
-        );
+        // Claim before SMTP — watchdog heal may race on the same stuck job.
+        const claimed = await claimFHJobForFirstEmail(job.jobId);
+        if (!claimed) {
+          if (fhInquiryId) {
+            await db.delete(emailInquiries).where(eq(emailInquiries.id, fhInquiryId));
+          }
+          console.log(`[Scheduler] FH backfill: skip send job ${job.jobId} (already claimed)`);
+          continue;
+        }
+
+        let sendResult: { success: boolean };
+        try {
+          sendResult = await sendFHFirstEmail(
+            email,
+            job.clientName || "",
+            job.title || "",
+            fhInquiryId,
+            job.description || ""
+          );
+        } catch (sendErr) {
+          await releaseFHJobFirstEmailClaim(job.jobId).catch(() => {});
+          if (fhInquiryId) {
+            await db.delete(emailInquiries).where(eq(emailInquiries.id, fhInquiryId)).catch(() => {});
+          }
+          throw sendErr;
+        }
+
         if (sendResult.success) {
           sent++;
-          await db
-            .update(freehunterJobs)
-            .set({ status: "first_email_sent", firstEmailSentAt: new Date(), updatedAt: new Date() })
-            .where(eq(freehunterJobs.jobId, job.jobId));
+          await markFHJobFirstEmailSent(job.jobId);
           if (fhInquiryId) {
             await db
               .update(emailInquiries)
@@ -515,9 +538,12 @@ export async function runFHHighConfidenceBackfill(): Promise<void> {
               .where(eq(emailInquiries.id, fhInquiryId));
           }
           console.log(`[Scheduler] FH backfill: auto-sent email to ${email} for job ${job.jobId} (score: ${job.aiScore}, inquiryId: ${fhInquiryId})`);
-        } else if (fhInquiryId) {
-          // Keep job as email_fetched for retry; drop orphan tracking row
-          await db.delete(emailInquiries).where(eq(emailInquiries.id, fhInquiryId));
+        } else {
+          await releaseFHJobFirstEmailClaim(job.jobId);
+          if (fhInquiryId) {
+            // Keep job as email_fetched for retry; drop orphan tracking row
+            await db.delete(emailInquiries).where(eq(emailInquiries.id, fhInquiryId));
+          }
           if (job.status === "new") {
             await db
               .update(freehunterJobs)
@@ -1178,6 +1204,10 @@ export function startScheduler(): void {
       const affected = (result as any)?.[0]?.affectedRows ?? 0;
       if (affected > 0) {
         console.log(`[Scheduler] Startup: reset ${affected} stuck SENTINEL follow-up record(s) from previous crash.`);
+      }
+      const fhClaimReset = await resetStuckFHFirstEmailClaims();
+      if (fhClaimReset > 0) {
+        console.log(`[Scheduler] Startup: reset ${fhClaimReset} stuck FH first-email claim(s) from previous crash.`);
       }
     } catch (e) {
       console.error('[Scheduler] Startup SENTINEL cleanup failed:', e);

@@ -14,7 +14,7 @@
 import { notifyOwner } from "./_core/notification";
 import { getDb } from "./db";
 import { freehunterJobs } from "../drizzle/schema";
-import { sql, desc, eq } from "drizzle-orm";
+import { sql, desc } from "drizzle-orm";
 import {
   getFreehunterStatus,
   renewFreehunterSessionExpiry,
@@ -23,6 +23,11 @@ import {
 } from "./freehunter";
 import { fetchEmailForJob } from "./scrapers/freehunterBoard";
 import { sendFHFirstEmail } from "./routers/emailInquiries";
+import {
+  claimFHJobForFirstEmail,
+  markFHJobFirstEmailSent,
+  releaseFHJobFirstEmailClaim,
+} from "./fhFirstEmailClaim";
 import { lastFreehunterScrapeAt, lastGmailScanAt } from "./scheduler";
 import { withSchedulerLock } from "./schedulerLock";
 
@@ -72,6 +77,7 @@ async function healStuckFHJobs(): Promise<number> {
       .where(
         sql`${freehunterJobs.status} = 'new'
           AND (${freehunterJobs.clientEmail} IS NULL OR ${freehunterJobs.clientEmail} = '')
+          AND ${freehunterJobs.firstEmailSentAt} IS NULL
           AND (
             (${freehunterJobs.aiScore} >= 80 AND ${freehunterJobs.scrapedAt} < DATE_SUB(NOW(), INTERVAL 30 MINUTE))
             OR ((${freehunterJobs.aiScore} IS NULL OR ${freehunterJobs.aiScore} < 80)
@@ -95,13 +101,24 @@ async function healStuckFHJobs(): Promise<number> {
         if (!email) continue;
         fixed++;
         if ((job.aiScore ?? 0) >= 80) {
-          const sendResult = await sendFHFirstEmail(email, job.clientName || "", job.title || "");
-          if (sendResult.success) {
-            await db
-              .update(freehunterJobs)
-              .set({ status: "first_email_sent", firstEmailSentAt: new Date(), updatedAt: new Date() })
-              .where(eq(freehunterJobs.jobId, job.jobId));
-            console.log(`[Watchdog] A: repaired+sent job ${job.jobId}`);
+          // Claim before SMTP — backfill may be racing on the same job.
+          const claimed = await claimFHJobForFirstEmail(job.jobId);
+          if (!claimed) {
+            console.log(`[Watchdog] A: skip send job ${job.jobId} (already claimed)`);
+            continue;
+          }
+          try {
+            const sendResult = await sendFHFirstEmail(email, job.clientName || "", job.title || "");
+            if (sendResult.success) {
+              await markFHJobFirstEmailSent(job.jobId);
+              console.log(`[Watchdog] A: repaired+sent job ${job.jobId}`);
+            } else {
+              await releaseFHJobFirstEmailClaim(job.jobId);
+              console.warn(`[Watchdog] A: send failed job ${job.jobId}, claim released`);
+            }
+          } catch (sendErr) {
+            await releaseFHJobFirstEmailClaim(job.jobId).catch(() => {});
+            throw sendErr;
           }
         } else {
           console.log(`[Watchdog] A: repaired email for job ${job.jobId}`);
