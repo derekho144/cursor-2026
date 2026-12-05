@@ -3,11 +3,13 @@ import { trpc } from "@/lib/trpc";
 import { useState, useEffect } from "react";
 import { useLanguage, LangToggle } from "@/contexts/LanguageContext";
 import { DeliveryGalleryView } from "@/components/DeliveryGalleryView";
+import { loadPublicPageFonts } from "@/lib/loadGoogleFonts";
+
+loadPublicPageFonts();
 
 const LOGO_URL =
   "https://d2xsxph8kpxj0f.cloudfront.net/310519663457748523/VbnWSJV6UQ79sGuykqPPae/jd-studio-logo-dark_3217ad3b.png";
 
-// Google Fonts are now preloaded in index.html — no dynamic injection needed
 
 type DeliveryContent = {
   id: number;

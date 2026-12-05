@@ -6,16 +6,9 @@ import { toast } from "sonner";
 import { Loader2, CheckCircle2, Paperclip, RotateCcw } from "lucide-react";
 import { useLanguage, LangToggle } from "@/contexts/LanguageContext";
 import { SERVICE_LABELS, SERVICE_LABELS_EN } from "@/lib/serviceLabels";
+import { loadPublicPageFonts } from "@/lib/loadGoogleFonts";
 
-// ── Google Font injection ──────────────────────────────────────────────────────
-if (typeof document !== "undefined" && !document.getElementById("sign-fonts")) {
-  const link = document.createElement("link");
-  link.id = "sign-fonts";
-  link.rel = "stylesheet";
-  link.href =
-    "https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,300;1,400&family=Montserrat:wght@300;400;500;600&display=swap";
-  document.head.appendChild(link);
-}
+loadPublicPageFonts();
 
 // ── Design tokens — Gradient Grey Premium ─────────────────────────────────────
 const BG = "linear-gradient(160deg, #0c0c0c 0%, #141414 30%, #111111 60%, #0d0d0d 100%)";
