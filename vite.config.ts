@@ -167,6 +167,12 @@ export default defineConfig({
   build: {
     outDir: path.resolve(import.meta.dirname, "dist/public"),
     emptyOutDir: true,
+    // Do not <link rel="modulepreload"> recharts on the login shell.
+    // Charts still load via Vite's runtime preload when Dashboard (etc.) opens.
+    modulePreload: {
+      resolveDependencies: (_filename, deps) =>
+        deps.filter((dep) => !dep.includes("vendor-charts")),
+    },
     rollupOptions: {
       output: {
         // Split large vendor libraries into separate chunks for better caching
@@ -175,7 +181,7 @@ export default defineConfig({
           "vendor-react": ["react", "react-dom"],
           // tRPC + React Query
           "vendor-trpc": ["@trpc/client", "@trpc/react-query", "@tanstack/react-query"],
-          // Charts (heavy library)
+          // Charts (heavy library) — kept out of initial HTML preload above
           "vendor-charts": ["recharts"],
           // UI components
           "vendor-ui": ["@radix-ui/react-dialog", "@radix-ui/react-select", "@radix-ui/react-dropdown-menu", "@radix-ui/react-tooltip"],

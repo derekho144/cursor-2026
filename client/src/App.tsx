@@ -7,12 +7,14 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { LanguageProvider } from "./contexts/LanguageContext";
 import { lazyRetry } from "./lib/lazyRetry";
+import { useAuth } from "./_core/hooks/useAuth";
+import LoginScreen from "./components/LoginScreen";
+import { DashboardLayoutSkeleton } from "./components/DashboardLayoutSkeleton";
+import { Button } from "./components/ui/button";
 
-// Eagerly load the most-visited pages for instant navigation
-import Dashboard from "./pages/Dashboard";
-import QuotesList from "./pages/QuotesList";
-
-// Lazy-load all other pages to reduce initial bundle size
+// Lazy-load ALL admin pages so login does not wait on Dashboard/recharts.
+const Dashboard = lazyRetry(() => import("./pages/Dashboard"));
+const QuotesList = lazyRetry(() => import("./pages/QuotesList"));
 const QuoteForm = lazyRetry(() => import("./pages/QuoteForm"));
 const QuoteDetail = lazyRetry(() => import("./pages/QuoteDetail"));
 const AdExpenses = lazyRetry(() => import("./pages/AdExpenses"));
@@ -40,16 +42,34 @@ const AcceptedMerchantsBank = lazyRetry(() => import("./pages/AcceptedMerchantsB
 const Employees = lazyRetry(() => import("./pages/Employees"));
 const PricingLearning = lazyRetry(() => import("./pages/PricingLearning"));
 
-// Minimal spinner shown while lazy chunks are loading
 function PageLoader() {
   return (
     <div className="flex items-center justify-center h-screen bg-background">
-      <div className="w-6 h-6 border-2 border-t-transparent rounded-full animate-spin" style={{ borderColor: "rgba(212,168,67,0.6)", borderTopColor: "transparent" }} />
+      <div
+        className="w-6 h-6 border-2 border-t-transparent rounded-full animate-spin"
+        style={{ borderColor: "rgba(212,168,67,0.6)", borderTopColor: "transparent" }}
+      />
     </div>
   );
 }
 
-function Router() {
+/** Token / public pages — no admin auth gate. */
+function PublicRouter() {
+  return (
+    <Suspense fallback={<PageLoader />}>
+      <Switch>
+        <Route path="/delivery/:token" component={DeliveryPage} />
+        <Route path="/sign/:token" component={SignPage} />
+        <Route path="/receipt/:token" component={ReceiptPrintPage} />
+        <Route>
+          <AdminApp />
+        </Route>
+      </Switch>
+    </Suspense>
+  );
+}
+
+function AdminRouter() {
   return (
     <Suspense fallback={<PageLoader />}>
       <Switch>
@@ -71,10 +91,7 @@ function Router() {
         <Route path="/clients" component={ClientsList} />
         <Route path="/clients/:id" component={ClientDetail} />
         <Route path="/deliveries" component={DeliveryList} />
-        <Route path="/delivery/:token" component={DeliveryPage} />
-        <Route path="/sign/:token" component={SignPage} />
         <Route path="/print/quote/:id" component={QuotePrintPage} />
-        <Route path="/receipt/:token" component={ReceiptPrintPage} />
         <Route path="/email-inquiries" component={EmailInquiries} />
         <Route path="/freehunter-board" component={FreehunterBoard} />
         <Route path="/expenses" component={Expenses} />
@@ -91,24 +108,56 @@ function Router() {
   );
 }
 
+/**
+ * Auth gate for admin UI: show login before downloading Dashboard/recharts.
+ * Public routes (delivery/sign/receipt) never enter here.
+ */
+function AdminApp() {
+  const { loading, user, logout } = useAuth();
+
+  if (loading) return <DashboardLayoutSkeleton />;
+  if (!user) return <LoginScreen />;
+
+  if (user.role !== "admin" && user.isActive === false) {
+    return (
+      <div
+        className="flex items-center justify-center min-h-screen"
+        style={{ background: "#0a0a0a" }}
+      >
+        <div className="flex flex-col items-center gap-6 p-8 max-w-sm w-full text-center">
+          <h2 className="text-lg font-light text-foreground">帳戶已停用</h2>
+          <p className="text-sm text-muted-foreground">
+            你的員工帳戶尚未開啟使用，請聯絡管理員。
+          </p>
+          <Button onClick={() => logout()} variant="outline" className="w-full">
+            登出
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  return <AdminRouter />;
+}
+
 function App() {
   return (
     <ErrorBoundary>
       <ThemeProvider defaultTheme="dark">
         <LanguageProvider>
-        <TooltipProvider>
-          <Toaster
-            theme="dark"
-            toastOptions={{
-              style: {
-                background: "#111",
-                border: "1px solid rgba(212,168,67,0.3)",
-                color: "#e8e0d0",
-              },
-            }}
-          />
-          <Router />
-        </TooltipProvider>
+          <TooltipProvider>
+            <Toaster
+              theme="dark"
+              toastOptions={{
+                style: {
+                  background: "#111",
+                  border: "1px solid rgba(212,168,67,0.3)",
+                  color: "#e8e0d0",
+                },
+              }}
+            />
+            <PublicRouter />
+          </TooltipProvider>
         </LanguageProvider>
       </ThemeProvider>
     </ErrorBoundary>
