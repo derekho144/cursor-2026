@@ -2733,11 +2733,26 @@ export async function getClientReferralCodes(referrerId: number): Promise<Referr
 
 // ─── Loyalty Emails Log (再行銷郵件記錄) ──────────────────────────────
 
-/** 記錄再行銷郵件發送 */
-export async function recordLoyaltyEmail(data: InsertLoyaltyEmailLog): Promise<void> {
+/**
+ * Record (or claim) a loyalty remarketing send.
+ * Returns the new log row id so callers can claim-before-SMTP and release on failure.
+ * Returns null when DB is unavailable — callers must not send in that case.
+ */
+export async function recordLoyaltyEmail(data: InsertLoyaltyEmailLog): Promise<number | null> {
+  const db = await getDb();
+  if (!db) return null;
+  const [result] = await db.insert(loyaltyEmailsLog).values(data);
+  const insertId = Number(
+    (result as { insertId?: number } | undefined)?.insertId ?? 0
+  );
+  return insertId > 0 ? insertId : null;
+}
+
+/** Release a loyalty claim/log row after a failed send (claim-before-SMTP). */
+export async function deleteLoyaltyEmailLogById(id: number): Promise<void> {
   const db = await getDb();
   if (!db) return;
-  await db.insert(loyaltyEmailsLog).values(data);
+  await db.delete(loyaltyEmailsLog).where(eq(loyaltyEmailsLog.id, id));
 }
 
 /** 查詢客戶是否已發送過某類型郵件（避免重複發送） */

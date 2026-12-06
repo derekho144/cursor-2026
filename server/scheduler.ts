@@ -16,7 +16,7 @@ import { desc, sql, eq } from "drizzle-orm";
 import {
   getFHJobsPendingFollowUp,
   markFollowUpSent,
-  resetFollowUpSentinel, getQuotesPendingReviewEmail, markReviewEmailSent, resetReviewEmailSentinel, getClientsForSeasonalEmail, getClientsForWinbackEmail, recordLoyaltyEmail, getClientMembership, getDb, createEmailInquiry } from "./db";
+  resetFollowUpSentinel, getQuotesPendingReviewEmail, markReviewEmailSent, resetReviewEmailSentinel, getClientsForSeasonalEmail, getClientsForWinbackEmail, recordLoyaltyEmail, deleteLoyaltyEmailLogById, getClientMembership, getDb, createEmailInquiry } from "./db";
 import { sendEmail } from "./resendEmail";
 import { runQuoteFollowUps } from "./gmailFollowUp";
 import { runWatchdog } from "./watchdog";
@@ -993,10 +993,36 @@ export async function runScheduledLoyaltyRemarketing(): Promise<void> {
           </div>
         </div>
       `;
-      const result = await sendEmail({ to: c.clientEmail, subject: seasonSubject, html });
-      if (result.success) {
-        await recordLoyaltyEmail({ clientId: c.clientId, emailType: seasonType as any, sentAt: new Date() });
-        console.log(`[Scheduler] Seasonal (${seasonType}) email sent to ${c.clientEmail}`);
+      // Claim dedupe row BEFORE SMTP. Otherwise a crash/DB error after a successful
+      // send leaves no log → next hourly tick re-sends the same seasonal email.
+      let claimId: number | null = null;
+      try {
+        claimId = await recordLoyaltyEmail({
+          clientId: c.clientId,
+          emailType: seasonType as any,
+          sentAt: new Date(),
+        });
+        if (claimId == null) {
+          console.warn(
+            `[Scheduler] Seasonal (${seasonType}): skip ${c.clientEmail} (loyalty claim unavailable)`
+          );
+          continue;
+        }
+        const result = await sendEmail({ to: c.clientEmail, subject: seasonSubject, html });
+        if (!result.success) {
+          await deleteLoyaltyEmailLogById(claimId);
+          console.error(
+            `[Scheduler] Seasonal (${seasonType}) send failed for ${c.clientEmail}:`,
+            result.error
+          );
+        } else {
+          console.log(`[Scheduler] Seasonal (${seasonType}) email sent to ${c.clientEmail}`);
+        }
+      } catch (err) {
+        if (claimId != null) {
+          await deleteLoyaltyEmailLogById(claimId).catch(() => {});
+        }
+        console.error(`[Scheduler] Seasonal (${seasonType}) error for ${c.clientEmail}:`, err);
       }
     }
 
@@ -1029,10 +1055,36 @@ export async function runScheduledLoyaltyRemarketing(): Promise<void> {
           </div>
         </div>
       `;
-      const result = await sendEmail({ to: c.clientEmail, subject: `好久不見 有任何拍攝需要嗎`, html });
-      if (result.success) {
-        await recordLoyaltyEmail({ clientId: c.clientId, emailType: "winback" as any, sentAt: new Date() });
-        console.log(`[Scheduler] Winback email sent to ${c.clientEmail}`);
+      // Claim before SMTP so a post-send crash cannot duplicate winback mail.
+      let claimId: number | null = null;
+      try {
+        claimId = await recordLoyaltyEmail({
+          clientId: c.clientId,
+          emailType: "winback" as any,
+          sentAt: new Date(),
+        });
+        if (claimId == null) {
+          console.warn(
+            `[Scheduler] Winback: skip ${c.clientEmail} (loyalty claim unavailable)`
+          );
+          continue;
+        }
+        const result = await sendEmail({
+          to: c.clientEmail,
+          subject: `好久不見 有任何拍攝需要嗎`,
+          html,
+        });
+        if (!result.success) {
+          await deleteLoyaltyEmailLogById(claimId);
+          console.error(`[Scheduler] Winback send failed for ${c.clientEmail}:`, result.error);
+        } else {
+          console.log(`[Scheduler] Winback email sent to ${c.clientEmail}`);
+        }
+      } catch (err) {
+        if (claimId != null) {
+          await deleteLoyaltyEmailLogById(claimId).catch(() => {});
+        }
+        console.error(`[Scheduler] Winback error for ${c.clientEmail}:`, err);
       }
     }
   } catch (err) {
