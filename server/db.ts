@@ -469,8 +469,32 @@ export async function updateQuote(
 export async function deleteQuote(id: number) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
+  // No FK cascade: quoteCosts.create syncs 收入及支出 rows via quote_cost_id.
+  // Leaving them after quote delete keeps subtracting from getMonthlyExpenseSummary /
+  // dashboard netProfit while revenue for the quote is gone.
+  await deleteQuoteCostsAndSyncedExpensesForQuote(db, id);
   await db.delete(quoteItems).where(eq(quoteItems.quoteId, id));
   await db.delete(quotes).where(eq(quotes.id, id));
+}
+
+/**
+ * Remove quote_costs for a quote and any expenses synced from them.
+ * Exported for unit tests; deleteQuote always runs this first.
+ */
+export async function deleteQuoteCostsAndSyncedExpensesForQuote(
+  db: NonNullable<Awaited<ReturnType<typeof getDb>>>,
+  quoteId: number
+): Promise<{ costIds: number[] }> {
+  const costs = await db
+    .select({ id: quoteCosts.id })
+    .from(quoteCosts)
+    .where(eq(quoteCosts.quoteId, quoteId));
+  const costIds = costs.map((c) => c.id).filter((cid) => Number.isFinite(cid) && cid > 0);
+  if (costIds.length === 0) return { costIds: [] };
+
+  await db.delete(expenses).where(inArray(expenses.quoteCostId, costIds));
+  await db.delete(quoteCosts).where(eq(quoteCosts.quoteId, quoteId));
+  return { costIds };
 }
 
 // ─── Ad Expenses ──────────────────────────────────────────────────
