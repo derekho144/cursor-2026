@@ -9,6 +9,7 @@ import { existsSync, writeFileSync, mkdirSync } from "fs";
 import { join as pathJoin } from "path";
 import { tmpdir } from "os";
 import { sanitizeQuoteNotesForClientPdf } from "../../shared/inquiryDraftReadiness";
+import { isSafeSignatureDataUrl } from "../../shared/signatureData";
 import {
   SECTION_B_OPTION_LABEL,
   isQuoteSectionHeader,
@@ -719,11 +720,13 @@ export async function generateQuotePdfBuffer(
       // Signature image box
       doc.rect(ML, y, sigColW, 50).stroke(C.border);
 
-      // Try to embed the base64 signature image
+      // Try to embed allowlisted base64 signature image only (no remote URLs).
       try {
-        const base64Data = signatureData.replace(/^data:image\/\w+;base64,/, "");
-        const imgBuffer = Buffer.from(base64Data, "base64");
-        doc.image(imgBuffer, ML + 4, y + 4, { width: sigColW - 8, height: 42, fit: [sigColW - 8, 42] });
+        if (isSafeSignatureDataUrl(signatureData)) {
+          const base64Data = signatureData.replace(/^data:image\/\w+;base64,/, "");
+          const imgBuffer = Buffer.from(base64Data, "base64");
+          doc.image(imgBuffer, ML + 4, y + 4, { width: sigColW - 8, height: 42, fit: [sigColW - 8, 42] });
+        }
       } catch {
         // If image fails, just show the box
       }

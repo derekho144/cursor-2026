@@ -35,6 +35,7 @@ import {
 import { resyncClientMembershipFromQuotes } from "../db";
 import { SERVICE_TYPE_LABELS } from "./quotePdfKit";
 import { renderQuotePdfLikePrint } from "./quotePdf";
+import { isSafeSignatureDataUrl } from "../../shared/signatureData";
 import { isAirwallexConfigured } from "../airwallex";
 import {
   extractQuoteShootFeatures,
@@ -1092,8 +1093,12 @@ ${itemsText}
   submitSignature: publicProcedure
     .input(z.object({
       token: z.string(),
-      signedByName: z.string().min(1, "請輸入姓名"),
-      signatureData: z.string().min(1),
+      signedByName: z.string().min(1, "請輸入姓名").max(200),
+      // Canvas toDataURL only — reject http(s)/SVG to stop Chromium PDF SSRF.
+      signatureData: z.string().min(1).max(600_000).refine(
+        isSafeSignatureDataUrl,
+        "簽名格式無效"
+      ),
       origin: z.string().optional(),
     }))
     .mutation(async ({ input }) => {

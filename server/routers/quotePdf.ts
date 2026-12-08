@@ -13,6 +13,7 @@ import { existsSync } from "fs";
 import { LOGO_BASE64_URL } from "./logoBase64";
 import { sanitizeQuoteNotesForClientPdf } from "../../shared/inquiryDraftReadiness";
 import { QUOTE_PRINT_DESIGN } from "../../shared/quotePrintDesign";
+import { sanitizeSignatureDataForHtml } from "../../shared/signatureData";
 import {
   SECTION_B_OPTION_LABEL,
   isQuoteSectionHeader,
@@ -492,7 +493,14 @@ export function generateQuotePdfHtml(
       </td>
     </tr></table>
   </div>` : ""}
-  ${signatureData ? `
+  ${(() => {
+    const safeSignature = sanitizeSignatureDataForHtml(signatureData);
+    if (!safeSignature) return "";
+    const signedBy = escapeHtml(String(quote.signedByName || ""));
+    const signedAtLabel = quote.signedAt
+      ? new Date(quote.signedAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }).toUpperCase()
+      : new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }).toUpperCase();
+    return `
   <!-- SIGNATURE BLOCK -->
   <div style="margin-top:10px;padding-top:10px;border-top:1px solid #e8e8e8;page-break-inside:avoid;break-inside:avoid;">
     <div style="font-size:7px;letter-spacing:0.18em;text-transform:uppercase;color:#aaaaaa;font-weight:500;margin-bottom:12px;">SIGNATURES</div>
@@ -501,11 +509,11 @@ export function generateQuotePdfHtml(
         <td style="width:48%;vertical-align:top;padding-right:16px;">
           <div style="font-size:7px;letter-spacing:0.18em;text-transform:uppercase;color:#bbbbbb;margin-bottom:8px;">CLIENT SIGNATURE</div>
           <div style="border:1px solid #e0e0e0;border-radius:2px;background:#fafafa;padding:4px;margin-bottom:8px;height:80px;overflow:hidden;text-align:center;">
-            <img src="${signatureData}" style="max-width:100%;max-height:72px;object-fit:contain;display:inline-block;" alt="Client Signature" />
+            <img src="${safeSignature}" style="max-width:100%;max-height:72px;object-fit:contain;display:inline-block;" alt="Client Signature" />
           </div>
           <div style="border-top:1px solid #cccccc;padding-top:6px;">
-            <div style="font-size:10px;color:#333333;font-weight:500;">${quote.signedByName || ""}</div>
-            <div style="font-size:8px;color:#aaaaaa;margin-top:2px;">${quote.signedAt ? new Date(quote.signedAt).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }).toUpperCase() : new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" }).toUpperCase()}</div>
+            <div style="font-size:10px;color:#333333;font-weight:500;">${signedBy}</div>
+            <div style="font-size:8px;color:#aaaaaa;margin-top:2px;">${signedAtLabel}</div>
           </div>
         </td>
         <td style="width:4%;"></td>
@@ -521,7 +529,8 @@ export function generateQuotePdfHtml(
         </td>
       </tr>
     </table>
-  </div>` : ""}
+  </div>`;
+  })()}
   <!-- FOOTER -->
   <table width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e8e8e8;margin-top:10px;">
     <tr>
