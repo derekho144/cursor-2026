@@ -942,22 +942,26 @@ export default function Expenses() {
                             </p>
                           </div>
                           <div className="flex gap-1 shrink-0">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-7 w-7 hover:bg-white/5" style={{ color: C.muted }}
-                              onClick={() => handleOpenEdit(expense)}
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-7 w-7 hover:bg-white/5" style={{ color: C.muted }}
-                              onClick={() => setDeleteConfirmId(expense.id)}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </Button>
+                            {!expense.isFromQuoteCost && (
+                              <>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-7 w-7 hover:bg-white/5" style={{ color: C.muted }}
+                                  onClick={() => handleOpenEdit(expense)}
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-7 w-7 hover:bg-white/5" style={{ color: C.muted }}
+                                  onClick={() => setDeleteConfirmId(expense.id)}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </Button>
+                              </>
+                            )}
                           </div>
                         </div>
                       );

@@ -5,6 +5,7 @@ import { expenses } from "../../drizzle/schema";
 import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../_core/trpc";
 import { EXPENSE_CATEGORY_LABELS as CATEGORY_LABELS, expenseMonthCondition, getMonthlyExpenseSummary } from "../monthlyExpenses";
+import { isSyncedQuoteCostExpense } from "../expenseMutability";
 
 const expenseInputSchema = z.object({
   date: z.string(),
@@ -102,6 +103,20 @@ export const expensesRouter = router({
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB not available" });
       const { id, ...data } = input;
+      const [existing] = await db
+        .select({ id: expenses.id, quoteCostId: expenses.quoteCostId })
+        .from(expenses)
+        .where(eq(expenses.id, id))
+        .limit(1);
+      if (!existing) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "找不到此支出記錄" });
+      }
+      if (isSyncedQuoteCostExpense(existing.quoteCostId)) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "此支出由報價成本同步，請在報價成本中修改；不可直接編輯以免與成本帳不一致",
+        });
+      }
       await db.update(expenses).set({
         date: new Date(data.date),
         category: data.category,
@@ -120,6 +135,20 @@ export const expensesRouter = router({
     .mutation(async ({ input }) => {
       const db = await getDb();
       if (!db) throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "DB not available" });
+      const [existing] = await db
+        .select({ id: expenses.id, quoteCostId: expenses.quoteCostId })
+        .from(expenses)
+        .where(eq(expenses.id, input.id))
+        .limit(1);
+      if (!existing) {
+        throw new TRPCError({ code: "NOT_FOUND", message: "找不到此支出記錄" });
+      }
+      if (isSyncedQuoteCostExpense(existing.quoteCostId)) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "此支出由報價成本同步，請刪除對應報價成本；不可直接刪除以免淨利虛高",
+        });
+      }
       await db.delete(expenses).where(eq(expenses.id, input.id));
       return { success: true };
     }),
