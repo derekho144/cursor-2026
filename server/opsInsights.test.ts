@@ -1,5 +1,49 @@
 import { describe, expect, it } from "vitest";
 import { followUpDaysForSource, FOLLOW_UP_DAYS_BY_SOURCE } from "./followUpPolicy";
+import { computeReceivableOutstanding } from "./opsInsights";
+
+describe("computeReceivableOutstanding", () => {
+  it("subtracts deposit and partial balance while still deposit_paid", () => {
+    expect(
+      computeReceivableOutstanding({
+        paymentStatus: "deposit_paid",
+        total: 10000,
+        depositPaidAmount: 3000,
+        balancePaidAmount: 2000,
+      })
+    ).toBe(5000);
+  });
+
+  it("does not ignore balance on unpaid if somehow recorded", () => {
+    expect(
+      computeReceivableOutstanding({
+        paymentStatus: "unpaid",
+        total: "8000",
+        depositPaidAmount: null,
+        balancePaidAmount: "500",
+      })
+    ).toBe(7500);
+  });
+
+  it("returns 0 when fully_paid or overpaid amounts", () => {
+    expect(
+      computeReceivableOutstanding({
+        paymentStatus: "fully_paid",
+        total: 10000,
+        depositPaidAmount: 3000,
+        balancePaidAmount: 7000,
+      })
+    ).toBe(0);
+    expect(
+      computeReceivableOutstanding({
+        paymentStatus: "deposit_paid",
+        total: 5000,
+        depositPaidAmount: 3000,
+        balancePaidAmount: 3000,
+      })
+    ).toBe(0);
+  });
+});
 
 describe("followUpDaysForSource", () => {
   it("uses channel-specific days for paid ads", () => {

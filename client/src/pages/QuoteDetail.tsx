@@ -1195,11 +1195,12 @@ export default function QuoteDetail() {
                   )}
                 </div>
               )}
-              {/* 尚欠總額：報價總額 - 已付訂金 */}
+              {/* 尚欠總額：報價總額 - 已付訂金 - 已付尾數 */}
               {(quote as any).paymentStatus !== "fully_paid" && (() => {
                 const total = Number(quote.total) || 0;
                 const depositPaid = Number((quote as any).depositPaidAmount) || 0;
-                const owed = total - depositPaid;
+                const balancePaid = Number((quote as any).balancePaidAmount) || 0;
+                const owed = Math.max(0, total - depositPaid - balancePaid);
                 if (owed <= 0) return null;
                 return (
                   <div className="col-span-2 flex justify-between text-xs pt-2 mt-1" style={{ borderTop: "1px solid rgba(224,123,57,0.25)" }}>

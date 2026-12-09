@@ -30,6 +30,20 @@ function bucketForAge(ageDays: number): ReceivableItem["bucket"] {
   return "d90plus";
 }
 
+/** Remaining AR after recorded deposit + partial 尾數 (never negative). */
+export function computeReceivableOutstanding(opts: {
+  paymentStatus?: string | null;
+  total?: number | string | null;
+  depositPaidAmount?: number | string | null;
+  balancePaidAmount?: number | string | null;
+}): number {
+  if (opts.paymentStatus === "fully_paid") return 0;
+  const total = Number(opts.total ?? 0);
+  const deposit = Number(opts.depositPaidAmount ?? 0);
+  const balance = Number(opts.balancePaidAmount ?? 0);
+  return Math.max(0, total - (Number.isFinite(deposit) ? deposit : 0) - (Number.isFinite(balance) ? balance : 0));
+}
+
 /** Outstanding receivables for accepted quotes (unpaid / deposit only). */
 export async function getReceivablesSummary(limit = 30): Promise<ReceivablesSummary> {
   const empty: ReceivablesSummary = {
@@ -50,6 +64,7 @@ export async function getReceivablesSummary(limit = 30): Promise<ReceivablesSumm
       paymentStatus: quotes.paymentStatus,
       total: quotes.total,
       depositPaidAmount: quotes.depositPaidAmount,
+      balancePaidAmount: quotes.balancePaidAmount,
       depositPaidAt: quotes.depositPaidAt,
       signedAt: quotes.signedAt,
       createdAt: quotes.createdAt,
@@ -70,11 +85,12 @@ export async function getReceivablesSummary(limit = 30): Promise<ReceivablesSumm
 
   for (const r of rows) {
     const total = Number(r.total ?? 0);
-    const deposit = Number(r.depositPaidAmount ?? 0);
-    const outstanding =
-      r.paymentStatus === "deposit_paid"
-        ? Math.max(0, total - deposit)
-        : total;
+    const outstanding = computeReceivableOutstanding({
+      paymentStatus: r.paymentStatus,
+      total: r.total,
+      depositPaidAmount: r.depositPaidAmount,
+      balancePaidAmount: r.balancePaidAmount,
+    });
     if (outstanding <= 0) continue;
 
     const anchor =
