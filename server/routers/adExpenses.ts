@@ -6,7 +6,6 @@ import { ENV } from "../_core/env";
 import {
   createAdSyncLog,
   deleteAdExpense,
-  deleteAdTransactionsByPlatform,
   deletePlatformCredential,
   getAllPlatformCredentials,
   getAdExpenses,
@@ -26,7 +25,7 @@ import {
   updateAdPlatformSyncStatus,
   upsertAdExpense,
   upsertAdPlatformConfig,
-  upsertAdTransaction,
+  replaceAdTransactionsForPlatform,
   saveAiAnalysisReport,
   getAiAnalysisHistory,
   getLatestAiAnalysis,
@@ -349,17 +348,16 @@ export const adExpensesRouter = router({
               recordsUpdated++;
             }
           }
-          // Save individual transactions
+          // Atomic replace — never wipe-then-fail-open (empty ledger + success status)
           if (scrapeResult.transactions && scrapeResult.transactions.length > 0) {
-            try {
-              await deleteAdTransactionsByPlatform(platform);
-              for (const tx of scrapeResult.transactions) {
-                await upsertAdTransaction({ ...tx, platform: tx.platform as "hellotoby" | "360pro" | "freehunter" | "google_ads" });
-              }
-              console.log(`[syncPlatform] ✅ Saved ${scrapeResult.transactions.length} individual transactions for ${platform}`);
-            } catch (e) {
-              console.warn(`[syncPlatform] Failed to save transactions for ${platform}:`, e);
-            }
+            await replaceAdTransactionsForPlatform(
+              platform,
+              scrapeResult.transactions.map((tx) => ({
+                ...tx,
+                platform,
+              }))
+            );
+            console.log(`[syncPlatform] ✅ Saved ${scrapeResult.transactions.length} individual transactions for ${platform}`);
           }
           const message =
             scrapeResult.expenses.length > 0
@@ -485,67 +483,73 @@ export const adExpensesRouter = router({
       }
 
       await updateAdPlatformSyncStatus(platform, "syncing");
-      const currentYear = new Date().getFullYear();
-      let result;
+      try {
+        const currentYear = new Date().getFullYear();
+        let result;
 
-      if (platform === "360pro") {
-        // PRO360: use Cookie-based scraping
-        const cookiesJson = await getPro360Cookies();
-        if (!cookiesJson) {
-          throw new Error("尚未設定 PRO360 Session Cookies，請先在「平台同步」頁面貼上 Cookies");
-        }
-        result = await scrapePro360WithCookies(cookiesJson, currentYear);
-      } else {
-        // HelloToby: use Cookie-based scraping
-        const cookiesJson = await getHelloTobyCookies();
-        if (!cookiesJson) {
-          throw new Error("尚未設定 HelloToby Session Cookies，請先在「平台同步」頁面貼上 Cookies");
-        }
-        result = await scrapeHelloTobyViaAPI(cookiesJson, currentYear);
-      }
-
-      if (!result.success) {
-        await updateAdPlatformSyncStatus(platform, "error", result.error);
-        await createAdSyncLog({ platform, status: "error", message: `[自動排程] ${result.error || "同步失敗"}`, recordsUpdated: 0 });
-        throw new Error(result.error || "同步失敗");
-      }
-      let recordsUpdated = 0;
-      for (const expense of result.expenses) {
-        const [expYear, expMonth] = expense.month.split("-").map(Number);
-        if (expYear && expMonth) {
-          await upsertAdExpense({ platform, year: expYear, month: expMonth, amount: String(expense.amount), refundAmount: String(expense.refundAmount ?? 0), currency: expense.currency, isAutoSynced: 1 });
-          recordsUpdated++;
-        }
-      }
-      // Save individual transactions (HelloToby only for now)
-      if (result.transactions && result.transactions.length > 0) {
-        try {
-          await deleteAdTransactionsByPlatform(platform);
-          for (const tx of result.transactions) {
-            await upsertAdTransaction({ ...tx, platform: tx.platform as "hellotoby" | "360pro" | "freehunter" | "google_ads" });
+        if (platform === "360pro") {
+          // PRO360: use Cookie-based scraping
+          const cookiesJson = await getPro360Cookies();
+          if (!cookiesJson) {
+            throw new Error("尚未設定 PRO360 Session Cookies，請先在「平台同步」頁面貼上 Cookies");
           }
+          result = await scrapePro360WithCookies(cookiesJson, currentYear);
+        } else {
+          // HelloToby: use Cookie-based scraping
+          const cookiesJson = await getHelloTobyCookies();
+          if (!cookiesJson) {
+            throw new Error("尚未設定 HelloToby Session Cookies，請先在「平台同步」頁面貼上 Cookies");
+          }
+          result = await scrapeHelloTobyViaAPI(cookiesJson, currentYear);
+        }
+
+        if (!result.success) {
+          await updateAdPlatformSyncStatus(platform, "error", result.error);
+          await createAdSyncLog({ platform, status: "error", message: `[自動排程] ${result.error || "同步失敗"}`, recordsUpdated: 0 });
+          throw new Error(result.error || "同步失敗");
+        }
+        let recordsUpdated = 0;
+        for (const expense of result.expenses) {
+          const [expYear, expMonth] = expense.month.split("-").map(Number);
+          if (expYear && expMonth) {
+            await upsertAdExpense({ platform, year: expYear, month: expMonth, amount: String(expense.amount), refundAmount: String(expense.refundAmount ?? 0), currency: expense.currency, isAutoSynced: 1 });
+            recordsUpdated++;
+          }
+        }
+        // Atomic replace — never wipe-then-fail-open (empty ledger + success status)
+        if (result.transactions && result.transactions.length > 0) {
+          await replaceAdTransactionsForPlatform(
+            platform,
+            result.transactions.map((tx) => ({
+              ...tx,
+              platform,
+            }))
+          );
           console.log(`[triggerAutoSync] ✅ Saved ${result.transactions.length} individual transactions for ${platform}`);
-        } catch (e) {
-          console.warn("[triggerAutoSync] Failed to save transactions:", e);
         }
-      }
-      // Auto-renew cookies after successful triggerAutoSync
-      if (result.refreshedCookies) {
-        try {
-          if (platform === "360pro") {
-            await savePro360Cookies(result.refreshedCookies);
-            console.log("[triggerAutoSync] ✅ PRO360 session cookies auto-renewed.");
-          } else {
-            await saveHelloTobyCookies(result.refreshedCookies);
-            console.log("[triggerAutoSync] ✅ HelloToby session cookies auto-renewed.");
+        // Auto-renew cookies after successful triggerAutoSync
+        if (result.refreshedCookies) {
+          try {
+            if (platform === "360pro") {
+              await savePro360Cookies(result.refreshedCookies);
+              console.log("[triggerAutoSync] ✅ PRO360 session cookies auto-renewed.");
+            } else {
+              await saveHelloTobyCookies(result.refreshedCookies);
+              console.log("[triggerAutoSync] ✅ HelloToby session cookies auto-renewed.");
+            }
+          } catch (e) {
+            console.warn("[triggerAutoSync] Failed to save refreshed cookies:", e);
           }
-        } catch (e) {
-          console.warn("[triggerAutoSync] Failed to save refreshed cookies:", e);
         }
+        await updateAdPlatformSyncStatus(platform, "success");
+        await createAdSyncLog({ platform, status: "success", message: `[自動排程] 成功同步 ${recordsUpdated} 筆記錄`, recordsUpdated });
+        return { success: true, recordsUpdated };
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : "未知錯誤";
+        await updateAdPlatformSyncStatus(platform, "error", errMsg).catch(() => {});
+        // scrape failure path already wrote an error log; still ensure status is not left "syncing"
+        throw error;
       }
-      await updateAdPlatformSyncStatus(platform, "success");
-      await createAdSyncLog({ platform, status: "success", message: `[自動排程] 成功同步 ${recordsUpdated} 筆記錄`, recordsUpdated });
-      return { success: true, recordsUpdated };
     }),
 
   // ─── AI 月度廣告效益分析 ─────────────────────────────────────────

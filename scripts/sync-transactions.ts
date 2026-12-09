@@ -3,7 +3,7 @@
  * Run: npx tsx scripts/sync-transactions.ts
  */
 import { scrapeHelloTobyViaAPI } from "../server/scrapers/hellotoby";
-import { getHelloTobyCookies, deleteAdTransactionsByPlatform, upsertAdTransaction } from "../server/db";
+import { getHelloTobyCookies, replaceAdTransactionsForPlatform } from "../server/db";
 
 async function main() {
   console.log("[sync-transactions] Starting...");
@@ -38,22 +38,14 @@ async function main() {
     console.log(`  [${tx.type}] ${tx.transDate} | ${tx.description?.substring(0, 40)} | ${tx.coins} coins | HKD ${tx.hkdAmount} (rate: ${tx.exchangeRate})`);
   });
 
-  // Delete existing and re-insert
-  console.log("[sync-transactions] Clearing existing transactions for hellotoby...");
-  await deleteAdTransactionsByPlatform("hellotoby");
-
-  console.log("[sync-transactions] Inserting transactions...");
-  let inserted = 0;
-  for (const tx of transactions) {
-    await upsertAdTransaction({
+  console.log("[sync-transactions] Atomically replacing hellotoby transactions...");
+  const inserted = await replaceAdTransactionsForPlatform(
+    "hellotoby",
+    transactions.map((tx) => ({
       ...tx,
-      platform: tx.platform as "hellotoby" | "360pro" | "freehunter" | "google_ads",
-    });
-    inserted++;
-    if (inserted % 50 === 0) {
-      console.log(`  Inserted ${inserted}/${transactions.length}...`);
-    }
-  }
+      platform: "hellotoby" as const,
+    }))
+  );
 
   console.log(`[sync-transactions] ✅ Done! Inserted ${inserted} transactions`);
 

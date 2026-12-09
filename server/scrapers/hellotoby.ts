@@ -1039,7 +1039,11 @@ export async function scrapePro360WithCookies(
     console.log(`[PRO360] Page 1: ${rows.length} rows`);
     processRows(rows);
 
-    // Navigate through remaining pages by clicking › button
+    // Navigate through remaining pages by clicking › button.
+    // Wait until page content actually changes — a fixed 2s wait was too short
+    // when AJAX lagged, so scrapeCurrentPage still saw the previous page, newCount
+    // hit 0, and sync stopped early. Combined with wipe-then-reinsert that truncated
+    // the ad_transactions ledger.
     let pageNum = 1;
     while (pageNum < 50) {
       const hasNext = await page.evaluate(() => {
@@ -1049,6 +1053,8 @@ export async function scrapePro360WithCookies(
       });
       if (!hasNext) break;
 
+      const prevFingerprint = rows.map((r) => `${r.date}|${r.desc}`).join("||");
+
       const clicked = await page.evaluate(() => {
         const links = Array.from(document.querySelectorAll("a"));
         const nextBtn = links.find((l) => l.textContent?.trim() === "›");
@@ -1057,17 +1063,29 @@ export async function scrapePro360WithCookies(
       });
       if (!clicked) break;
 
-      await new Promise((r) => setTimeout(r, 2000));
       pageNum++;
+      let pageChanged = false;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await new Promise((r) => setTimeout(r, 1500));
+        rows = await scrapeCurrentPage();
+        const fingerprint = rows.map((r) => `${r.date}|${r.desc}`).join("||");
+        if (fingerprint !== prevFingerprint) {
+          pageChanged = true;
+          break;
+        }
+      }
 
-      rows = await scrapeCurrentPage();
       const firstDate = rows[0]?.date || "";
-      console.log(`[PRO360] Page ${pageNum}: ${rows.length} rows (first: ${firstDate})`);
+      console.log(`[PRO360] Page ${pageNum}: ${rows.length} rows (first: ${firstDate}, changed=${pageChanged})`);
 
-      // Check if all rows already seen (loop detection)
+      // Check if all rows already seen (loop detection) — only after content settled
       const newCount = rows.filter((r) => !seenRows.has(`${r.date}|${r.desc}`)).length;
       if (newCount === 0) {
-        console.log(`[PRO360] All rows on page ${pageNum} already seen, stopping`);
+        if (!pageChanged) {
+          console.warn(`[PRO360] Page ${pageNum} content did not change after click; stopping to avoid infinite loop`);
+        } else {
+          console.log(`[PRO360] All rows on page ${pageNum} already seen, stopping`);
+        }
         break;
       }
 

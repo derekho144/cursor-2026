@@ -5,7 +5,7 @@
  * Handles: PRO360 auto-sync every 3 days, HelloToby/Google Ads auto-sync every 7 days, Gmail scan every 30 min, FH scrape every 15 min (08:00-21:00 HKT, discovery-first).
  */
 
-import { createAdSyncLog, getAdSyncLogs, getPro360Cookies, savePro360Cookies, getHelloTobyCookies, saveHelloTobyCookies, updateAdPlatformSyncStatus, upsertAdExpense, upsertAdTransaction, deleteAdTransactionsByPlatform } from "./db";
+import { createAdSyncLog, getAdSyncLogs, getPro360Cookies, savePro360Cookies, getHelloTobyCookies, saveHelloTobyCookies, updateAdPlatformSyncStatus, upsertAdExpense, replaceAdTransactionsForPlatform } from "./db";
 import { scrapePro360WithCookies, scrapeHelloTobyViaAPI } from "./scrapers/hellotoby";
 import { fetchGoogleAdsCosts } from "./googleAds";
 import { notifyOwner } from "./_core/notification";
@@ -621,6 +621,7 @@ export async function runFHFollowUpEmails(): Promise<void> {
  * Run the PRO360 sync job directly (no HTTP context required).
  */
 async function runPro360Sync(): Promise<void> {
+  await withSchedulerLock("ad-sync-360pro", 25 * 60 * 1000, async () => {
   const platform = "360pro" as const;
   console.log("[Scheduler] Starting PRO360 auto-sync...");
 
@@ -681,17 +682,16 @@ async function runPro360Sync(): Promise<void> {
       }
     }
 
-    // Save individual transactions
+    // Atomic replace — never wipe-then-fail-open (empty ledger + success status)
     if (result.transactions && result.transactions.length > 0) {
-      try {
-        await deleteAdTransactionsByPlatform(platform);
-        for (const tx of result.transactions) {
-          await upsertAdTransaction({ ...tx, platform: tx.platform as "hellotoby" | "360pro" | "freehunter" | "google_ads" });
-        }
-        console.log(`[Scheduler] ✅ Saved ${result.transactions.length} individual transactions for ${platform}`);
-      } catch (e) {
-        console.warn(`[Scheduler] Failed to save transactions for ${platform}:`, e);
-      }
+      await replaceAdTransactionsForPlatform(
+        platform,
+        result.transactions.map((tx) => ({
+          ...tx,
+          platform: platform,
+        }))
+      );
+      console.log(`[Scheduler] ✅ Saved ${result.transactions.length} individual transactions for ${platform}`);
     }
 
     await updateAdPlatformSyncStatus(platform, "success");
@@ -714,6 +714,7 @@ async function runPro360Sync(): Promise<void> {
     }).catch(() => {});
     console.error("[Scheduler] PRO360 auto-sync error:", errMsg);
   }
+  }); // end withSchedulerLock("ad-sync-360pro")
 }
 
 /**
@@ -721,6 +722,7 @@ async function runPro360Sync(): Promise<void> {
  * Syncs current year's monthly cost data.
  */
 async function runGoogleAdsSync(): Promise<void> {
+  await withSchedulerLock("ad-sync-google-ads", 25 * 60 * 1000, async () => {
   const platform = "google_ads" as const;
   console.log("[Scheduler] Starting Google Ads auto-sync...");
 
@@ -776,12 +778,14 @@ async function runGoogleAdsSync(): Promise<void> {
     }).catch(() => {});
     console.error("[Scheduler] Google Ads auto-sync error:", userMsg);
   }
+  }); // end withSchedulerLock("ad-sync-google-ads")
 }
 
 /**
  * Run the HelloToby sync job directly (no HTTP context required).
  */
 async function runHelloTobySync(): Promise<void> {
+  await withSchedulerLock("ad-sync-hellotoby", 25 * 60 * 1000, async () => {
   const platform = "hellotoby" as const;
   console.log("[Scheduler] Starting HelloToby auto-sync...");
 
@@ -843,17 +847,16 @@ async function runHelloTobySync(): Promise<void> {
       }
     }
 
-    // Save individual transactions
+    // Atomic replace — never wipe-then-fail-open (empty ledger + success status)
     if (result.transactions && result.transactions.length > 0) {
-      try {
-        await deleteAdTransactionsByPlatform(platform);
-        for (const tx of result.transactions) {
-          await upsertAdTransaction({ ...tx, platform: tx.platform as "hellotoby" | "360pro" | "freehunter" | "google_ads" });
-        }
-        console.log(`[Scheduler] ✅ Saved ${result.transactions.length} individual transactions for ${platform}`);
-      } catch (e) {
-        console.warn(`[Scheduler] Failed to save transactions for ${platform}:`, e);
-      }
+      await replaceAdTransactionsForPlatform(
+        platform,
+        result.transactions.map((tx) => ({
+          ...tx,
+          platform: platform,
+        }))
+      );
+      console.log(`[Scheduler] ✅ Saved ${result.transactions.length} individual transactions for ${platform}`);
     }
 
     await updateAdPlatformSyncStatus(platform, "success");
@@ -876,6 +879,7 @@ async function runHelloTobySync(): Promise<void> {
     }).catch(() => {});
     console.error("[Scheduler] HelloToby auto-sync error:", errMsg);
   }
+  }); // end withSchedulerLock("ad-sync-hellotoby")
 }
 
 /**

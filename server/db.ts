@@ -1544,6 +1544,76 @@ export async function deleteAdTransactionsByPlatform(
   await db.delete(adTransactions).where(eq(adTransactions.platform, platform));
 }
 
+export type AdTransactionReplaceInput = {
+  platform: "hellotoby" | "360pro" | "freehunter" | "google_ads";
+  transId: string;
+  transDate: string;
+  year: number;
+  month: number;
+  description?: string;
+  coins?: number;
+  hkdAmount: number;
+  exchangeRate?: number;
+  type: "expense" | "refund" | "topup";
+};
+
+/**
+ * Atomically replace all ad_transactions for a platform.
+ *
+ * Callers used to DELETE then loop INSERT with a swallowed catch — a mid-loop
+ * failure left an empty/truncated ledger while sync still marked success.
+ * This runs DELETE+INSERT inside one MySQL transaction so failures roll back
+ * to the previous complete ledger. Refuses an empty replacement set.
+ */
+export async function replaceAdTransactionsForPlatform(
+  platform: "hellotoby" | "360pro" | "freehunter" | "google_ads",
+  transactions: AdTransactionReplaceInput[]
+): Promise<number> {
+  if (transactions.length === 0) {
+    throw new Error(
+      `Refusing to replace ${platform} ad_transactions with an empty set (would wipe ledger)`
+    );
+  }
+  if (!process.env.DATABASE_URL) return 0;
+
+  const pool = getPool().promise();
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await conn.query("DELETE FROM ad_transactions WHERE platform = ?", [platform]);
+    for (const data of transactions) {
+      await conn.query(
+        `INSERT INTO ad_transactions
+          (platform, transId, transDate, year, month, description, coins, hkdAmount, exchangeRate, type)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          platform,
+          data.transId,
+          data.transDate,
+          data.year,
+          data.month,
+          data.description ?? null,
+          data.coins != null ? String(data.coins) : null,
+          String(data.hkdAmount),
+          data.exchangeRate != null ? String(data.exchangeRate) : null,
+          data.type,
+        ]
+      );
+    }
+    await conn.commit();
+    return transactions.length;
+  } catch (err) {
+    try {
+      await conn.rollback();
+    } catch (_) {
+      /* ignore rollback errors */
+    }
+    throw err;
+  } finally {
+    conn.release();
+  }
+}
+
 // ─── Clients (客戶資料庫) ────────────────────────────────────────────
 export async function getClients(opts: {
   search?: string;

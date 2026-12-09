@@ -2,7 +2,7 @@
  * Sync 360Pro individual transactions to ad_transactions table
  */
 import { scrapePro360WithCookies } from "../server/scrapers/hellotoby";
-import { getPro360Cookies, upsertAdTransaction, deleteAdTransactionsByPlatform, getDb } from "../server/db";
+import { getPro360Cookies, replaceAdTransactionsForPlatform, getDb } from "../server/db";
 
 async function main() {
   console.log("[360Pro Sync] Starting transaction sync...");
@@ -25,25 +25,15 @@ async function main() {
   console.log(`[360Pro Sync] ✅ Scraped ${result.transactions?.length ?? 0} individual transactions`);
 
   if (result.transactions && result.transactions.length > 0) {
-    console.log("[360Pro Sync] Clearing old 360pro transactions...");
-    await deleteAdTransactionsByPlatform("360pro");
-
-    console.log("[360Pro Sync] Saving new transactions...");
-    let saved = 0;
-    let errors = 0;
-    for (const tx of result.transactions) {
-      try {
-        await upsertAdTransaction({
-          ...tx,
-          platform: "360pro",
-        });
-        saved++;
-      } catch (e) {
-        console.warn(`[360Pro Sync] Failed to save tx ${tx.transId}:`, e);
-        errors++;
-      }
-    }
-    console.log(`[360Pro Sync] ✅ Saved ${saved} transactions (${errors} errors)`);
+    console.log("[360Pro Sync] Atomically replacing 360pro transactions...");
+    const saved = await replaceAdTransactionsForPlatform(
+      "360pro",
+      result.transactions.map((tx) => ({
+        ...tx,
+        platform: "360pro" as const,
+      }))
+    );
+    console.log(`[360Pro Sync] ✅ Saved ${saved} transactions`);
 
     // Show breakdown by type
     const expenses = result.transactions.filter(t => t.type === "expense");
