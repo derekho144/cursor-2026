@@ -1162,7 +1162,9 @@ export function startScheduler(): void {
   console.log("[Scheduler] Background scheduler started. PRO360 sync every 3 days, HelloToby/Google Ads sync every 7 days, Gmail scan every 30 min, FH scrape every 15 min (09:00-21:00 HKT), Pitch Outreach daily (10:00 HKT), Trusted negatives auto daily (10:00-21:00 HKT), Loyalty remarketing hourly (seasonal + winback).");
 
   // On startup: reset any SENTINEL (1970-01-01) values left over from a previous server crash
-  // This prevents follow-up emails from being permanently stuck if the server was killed mid-operation
+  // This prevents follow-up emails from being permanently stuck if the server was killed mid-operation.
+  // Do NOT increment follow_up_retry_count here — crash/deploy recovery is not a send failure.
+  // Burning retries on every restart abandoned follow-ups after MAX_FOLLOW_UP_RETRIES (3) deploys.
   getDb().then(async (db) => {
     if (!db) return;
     try {
@@ -1170,7 +1172,6 @@ export function startScheduler(): void {
       const result = await db.execute(sql`
         UPDATE email_inquiries
         SET follow_up_sent_at = NULL,
-            follow_up_retry_count = COALESCE(follow_up_retry_count, 0) + 1,
             follow_up_last_error = 'Reset on startup (server crash recovery)'
         WHERE follow_up_sent_at = ${new Date("1970-01-01T00:00:01.000Z")}
            OR follow_up_sent_at = '1970-01-01 00:00:01'
