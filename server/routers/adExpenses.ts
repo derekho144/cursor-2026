@@ -34,6 +34,7 @@ import {
 import { scrapeHellotobyExpenses, scrapePro360Expenses, scrapePro360WithCookies, scrapeHelloTobyWithCookies, scrapeHelloTobyViaAPI, probeHelloTobySession } from "../scrapers/hellotoby";
 import { getSchedulerStatus } from "../scheduler";
 import { fetchGoogleAdsCosts, testGoogleAdsConnection } from "../googleAds";
+import { applyGoogleAdsMonthExpense } from "../googleAdsMonthExpense";
 
 const platformEnum = z.enum(["hellotoby", "360pro", "freehunter", "google_ads"]);
 
@@ -393,19 +394,14 @@ export const adExpensesRouter = router({
             const totalImpressions = summaries.reduce((sum, s) => sum + s.totalImpressions, 0);
             const totalClicks = summaries.reduce((sum, s) => sum + s.totalClicks, 0);
 
-            if (totalCostHKD > 0) {
-              await upsertAdExpense({
-                platform,
-                year: syncYear,
-                month: m,
-                amount: String(Math.round(totalCostHKD * 100) / 100),
-                currency: "HKD",
-                impressions: totalImpressions > 0 ? totalImpressions : undefined,
-                clicks: totalClicks > 0 ? totalClicks : undefined,
-                isAutoSynced: 1,
-              });
-              recordsUpdated++;
-            }
+            const wrote = await applyGoogleAdsMonthExpense({
+              year: syncYear,
+              month: m,
+              totalCostHKD,
+              totalImpressions,
+              totalClicks,
+            });
+            if (wrote) recordsUpdated++;
           }
 
           await updateAdPlatformSyncStatus(platform, "success");

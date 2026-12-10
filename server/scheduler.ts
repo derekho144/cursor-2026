@@ -8,6 +8,7 @@
 import { createAdSyncLog, getAdSyncLogs, getPro360Cookies, savePro360Cookies, getHelloTobyCookies, saveHelloTobyCookies, updateAdPlatformSyncStatus, upsertAdExpense, upsertAdTransaction, deleteAdTransactionsByPlatform } from "./db";
 import { scrapePro360WithCookies, scrapeHelloTobyViaAPI } from "./scrapers/hellotoby";
 import { fetchGoogleAdsCosts } from "./googleAds";
+import { applyGoogleAdsMonthExpense } from "./googleAdsMonthExpense";
 import { notifyOwner } from "./_core/notification";
 import { runEmailScan, sendFHFollowUpEmail, sendFHFirstEmail } from "./routers/emailInquiries";
 import { scrapeFreehunterBoard, fetchEmailForJob } from "./scrapers/freehunterBoard";
@@ -739,17 +740,12 @@ async function runGoogleAdsSync(): Promise<void> {
       const summaries = await fetchGoogleAdsCosts(startDate, endDate);
       const totalCostHKD = summaries.reduce((sum, s) => sum + s.totalCostHKD, 0);
 
-      if (totalCostHKD > 0) {
-        await upsertAdExpense({
-          platform,
-          year: currentYear,
-          month: m,
-          amount: String(Math.round(totalCostHKD * 100) / 100),
-          currency: "HKD",
-          isAutoSynced: 1,
-        });
-        recordsUpdated++;
-      }
+      const wrote = await applyGoogleAdsMonthExpense({
+        year: currentYear,
+        month: m,
+        totalCostHKD,
+      });
+      if (wrote) recordsUpdated++;
     }
 
     await updateAdPlatformSyncStatus(platform, "success");
