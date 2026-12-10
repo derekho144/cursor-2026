@@ -151,7 +151,8 @@ describe("formatInquiryDraftNotes", () => {
       serviceType: "product",
     });
     expect(notes).toContain("白底產品20張");
-    expect(notes).toContain("收貨地址：新蒲崗八達街安達工業中心5樓507C");
+    expect(notes).toContain("收貨地址：九龍新蒲崗大有街35號義發工業大廈14樓1405室Ｆ單位");
+    expect(notes).not.toContain("安達工業中心");
   });
 });
 

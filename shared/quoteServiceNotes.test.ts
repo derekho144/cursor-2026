@@ -9,6 +9,12 @@ import {
 } from "./quoteServiceNotes";
 
 describe("quoteServiceNotes", () => {
+  it("uses the confirmed new product receiving address", () => {
+    expect(PRODUCT_RECEIVING_ADDRESS).toBe(
+      "九龍新蒲崗大有街35號義發工業大廈14樓1405室Ｆ單位"
+    );
+  });
+
   it("recognises the product receiving-address line", () => {
     expect(isProductReceivingAddressNote(PRODUCT_RECEIVING_ADDRESS_NOTE)).toBe(
       true
@@ -30,6 +36,28 @@ describe("quoteServiceNotes", () => {
     expect(
       applyServiceNotes(PRODUCT_RECEIVING_ADDRESS_NOTE, "product")
     ).toBe(PRODUCT_RECEIVING_ADDRESS_NOTE);
+  });
+
+  it("replaces the legacy receiving address while preserving client notes", () => {
+    const legacy = "收貨地址：新蒲崗八達街安達工業中心5樓507C";
+    expect(isProductReceivingAddressNote(legacy)).toBe(true);
+    const updated = applyServiceNotes(`請早上送貨\n${legacy}`, "product");
+    expect(updated).toBe(`請早上送貨\n${PRODUCT_RECEIVING_ADDRESS_NOTE}`);
+    expect(updated).not.toContain("安達工業中心");
+    expect(applyServiceNotes(updated, "product")).toBe(updated);
+  });
+
+  it("normalises current-address variants without duplicating the managed line", () => {
+    const variant = "收貨地址 九龍新蒲崗大有街35號義發工業大廈14樓1405室F單位";
+    expect(isProductReceivingAddressNote(variant)).toBe(true);
+    expect(applyServiceNotes(variant, "product")).toBe(PRODUCT_RECEIVING_ADDRESS_NOTE);
+  });
+
+  it("removes duplicate legacy and current managed address lines", () => {
+    const mixed = `客戶要求白底\n收貨地址：新蒲崗八達街安達工業中心5樓507C\n${PRODUCT_RECEIVING_ADDRESS_NOTE}`;
+    expect(applyServiceNotes(mixed, "product")).toBe(
+      `客戶要求白底\n${PRODUCT_RECEIVING_ADDRESS_NOTE}`
+    );
   });
 
   it("strips managed product note when leaving product", () => {

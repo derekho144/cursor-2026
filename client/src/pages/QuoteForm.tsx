@@ -67,10 +67,7 @@ import {
   isQuoteWaivedPrice,
   toggleQuoteItemWaived,
 } from "@shared/quoteSectionB";
-import {
-  applyServiceNotes,
-  isProductReceivingAddressNote,
-} from "@shared/quoteServiceNotes";
+import { applyServiceNotes } from "@shared/quoteServiceNotes";
 import {
   QUOTE_TEMPLATES,
   extrasFromSelectedTemplates,
@@ -780,10 +777,10 @@ export default function QuoteForm() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only seed once for new forms
   }, [isEdit]);
 
-  // Product quotes: ensure studio 收貨地址 is in notes (new + when switching to product)
+  // Keep the managed product receiving address current, including restored drafts.
   useEffect(() => {
     if (form.serviceType !== "product") return;
-    if (form.notes.split("\n").some((l) => isProductReceivingAddressNote(l))) return;
+    if (applyServiceNotes(form.notes, form.serviceType) === form.notes) return;
     setForm((p) => ({
       ...p,
       notes: applyServiceNotes(p.notes, p.serviceType),

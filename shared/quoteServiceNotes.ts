@@ -9,7 +9,7 @@
 
 /** Studio receiving address for product sample drop-off. */
 export const PRODUCT_RECEIVING_ADDRESS =
-  "新蒲崗八達街安達工業中心5樓507C";
+  "九龍新蒲崗大有街35號義發工業大廈14樓1405室Ｆ單位";
 
 /** Managed notes line injected for product quotes. */
 export const PRODUCT_RECEIVING_ADDRESS_NOTE = `收貨地址：${PRODUCT_RECEIVING_ADDRESS}`;
@@ -32,7 +32,9 @@ export function isProductReceivingAddressNote(
   const t = String(line ?? "").trim();
   if (!t) return false;
   if (t === PRODUCT_RECEIVING_ADDRESS_NOTE) return true;
-  return /收貨地址/.test(t) && /安達工業中心/.test(t) && /507\s*C?/i.test(t);
+  const currentAddress = /義發工業大廈/.test(t) && /1405室\s*[ＦF]\s*單位/i.test(t);
+  const legacyAddress = /安達工業中心/.test(t) && /507\s*C?/i.test(t);
+  return /收貨地址/.test(t) && (currentAddress || legacyAddress);
 }
 
 /** Detect a managed graphic-design terms line (exact or close variants). */
