@@ -1635,6 +1635,24 @@ export async function runEmailScan(maxResults = 20): Promise<{ scanned: number; 
     const matchedFHJob = await findMatchingFHJob(subject, fromEmail);
     if (matchedFHJob) {
       const fhStatus = matchedFHJob.firstEmailSentAt ? "已發第一封郵件" : "已在 FH 工作板";
+      // Do not insert a second email_inquiries row for the same FH job — claim/follow-up
+      // is per-inquiry, so ignored+fhJobId siblings cause duplicate 24h follow-ups.
+      const dbForFh = await getDb();
+      const existingFhInquiry = dbForFh
+        ? await dbForFh
+            .select({ id: emailInquiries.id })
+            .from(emailInquiries)
+            .where(eq(emailInquiries.fhJobId, matchedFHJob.id))
+            .limit(1)
+            .then((rows) => rows[0])
+        : null;
+      if (existingFhInquiry) {
+        console.log(
+          `[EmailInquiry] FH notification matched job #${matchedFHJob.id} "${matchedFHJob.title}" (${fhStatus}), tracking inquiry already exists (#${existingFhInquiry.id}) — skip insert`
+        );
+        skipped++;
+        continue;
+      }
       console.log(`[EmailInquiry] FH notification matched job #${matchedFHJob.id} "${matchedFHJob.title}" (${fhStatus}), saving as ignored with fhJobId`);
       await createEmailInquiry({
         gmailMessageId: messageId,

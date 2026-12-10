@@ -472,27 +472,40 @@ export async function runFHHighConfidenceBackfill(): Promise<void> {
           fetched++;
         }
 
-        // Create tracking inquiry so follow-ups can find this job later
+        // Reuse existing tracking inquiry for this job; never create a sibling row
+        // (multi-inquiry claims caused duplicate 24h follow-ups).
         let fhInquiryId: number | undefined;
-        try {
-          const gmailMessageId = `fh-backfill-${job.jobId}-${Date.now()}`;
-          const replyTrackingId = `fh-${job.jobId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-          const inquiry = await createEmailInquiry({
-            gmailMessageId,
-            fromEmail: email,
-            fromName: job.clientName || "FreelanceHunter 客戶",
-            subject: job.title,
-            bodyText: job.description || "",
-            receivedAt: job.postedAt || new Date(),
-            aiConfidence: "high",
-            externalLink: job.jobUrl,
-            status: "pending_send",
-            fhJobId: job.id,
-            replyTrackingId,
-          } as any);
-          fhInquiryId = inquiry?.id;
-        } catch (inquiryErr) {
-          console.warn(`[Scheduler] FH backfill: failed to create inquiry for job ${job.jobId}:`, inquiryErr);
+        let createdInquiry = false;
+        const [existingInquiry] = await db
+          .select({ id: emailInquiries.id })
+          .from(emailInquiries)
+          .where(eq(emailInquiries.fhJobId, job.id))
+          .orderBy(emailInquiries.id)
+          .limit(1);
+        if (existingInquiry) {
+          fhInquiryId = existingInquiry.id;
+        } else {
+          try {
+            const gmailMessageId = `fh-backfill-${job.jobId}-${Date.now()}`;
+            const replyTrackingId = `fh-${job.jobId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            const inquiry = await createEmailInquiry({
+              gmailMessageId,
+              fromEmail: email,
+              fromName: job.clientName || "FreelanceHunter 客戶",
+              subject: job.title,
+              bodyText: job.description || "",
+              receivedAt: job.postedAt || new Date(),
+              aiConfidence: "high",
+              externalLink: job.jobUrl,
+              status: "pending_send",
+              fhJobId: job.id,
+              replyTrackingId,
+            } as any);
+            fhInquiryId = inquiry?.id;
+            createdInquiry = !!fhInquiryId;
+          } catch (inquiryErr) {
+            console.warn(`[Scheduler] FH backfill: failed to create inquiry for job ${job.jobId}:`, inquiryErr);
+          }
         }
 
         const sendResult = await sendFHFirstEmail(
@@ -515,8 +528,8 @@ export async function runFHHighConfidenceBackfill(): Promise<void> {
               .where(eq(emailInquiries.id, fhInquiryId));
           }
           console.log(`[Scheduler] FH backfill: auto-sent email to ${email} for job ${job.jobId} (score: ${job.aiScore}, inquiryId: ${fhInquiryId})`);
-        } else if (fhInquiryId) {
-          // Keep job as email_fetched for retry; drop orphan tracking row
+        } else if (createdInquiry && fhInquiryId) {
+          // Keep job as email_fetched for retry; drop orphan tracking row we just made
           await db.delete(emailInquiries).where(eq(emailInquiries.id, fhInquiryId));
           if (job.status === "new") {
             await db
@@ -524,6 +537,12 @@ export async function runFHHighConfidenceBackfill(): Promise<void> {
               .set({ status: "email_fetched", clientEmail: email, updatedAt: new Date() })
               .where(eq(freehunterJobs.jobId, job.jobId));
           }
+          console.warn(`[Scheduler] FH backfill: send failed for job ${job.jobId}, left as email_fetched for retry`);
+        } else if (job.status === "new") {
+          await db
+            .update(freehunterJobs)
+            .set({ status: "email_fetched", clientEmail: email, updatedAt: new Date() })
+            .where(eq(freehunterJobs.jobId, job.jobId));
           console.warn(`[Scheduler] FH backfill: send failed for job ${job.jobId}, left as email_fetched for retry`);
         }
       } catch (e) {

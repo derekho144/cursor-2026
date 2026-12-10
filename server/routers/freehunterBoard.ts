@@ -36,29 +36,43 @@ async function sendFirstEmailWithTracking(job: {
   const db = await getDb();
   if (!db) return false;
 
+  // Reuse an existing tracking row for this job — never insert a sibling that
+  // would later earn its own 24h follow-up claim.
   let fhInquiryId: number | undefined;
-  try {
-    const gmailMessageId = `fh-router-backfill-${job.jobId}-${Date.now()}`;
-    const replyTrackingId = `fh-${job.jobId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const [inserted] = await db
-      .insert(emailInquiries)
-      .values({
-        gmailMessageId,
-        fromEmail: job.clientEmail,
-        fromName: job.clientName || "FreelanceHunter 客戶",
-        subject: job.title || "",
-        bodyText: job.description || "",
-        receivedAt: job.postedAt || new Date(),
-        aiConfidence: "high",
-        externalLink: job.jobUrl,
-        status: "pending_send",
-        fhJobId: job.id,
-        replyTrackingId,
-      } as any)
-      .$returningId();
-    fhInquiryId = inserted?.id;
-  } catch (e) {
-    console.warn(`[FH Backfill] Failed to create inquiry for job ${job.jobId}:`, e);
+  let createdInquiry = false;
+  const [existingInquiry] = await db
+    .select({ id: emailInquiries.id })
+    .from(emailInquiries)
+    .where(eq(emailInquiries.fhJobId, job.id))
+    .orderBy(emailInquiries.id)
+    .limit(1);
+  if (existingInquiry) {
+    fhInquiryId = existingInquiry.id;
+  } else {
+    try {
+      const gmailMessageId = `fh-router-backfill-${job.jobId}-${Date.now()}`;
+      const replyTrackingId = `fh-${job.jobId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const [inserted] = await db
+        .insert(emailInquiries)
+        .values({
+          gmailMessageId,
+          fromEmail: job.clientEmail,
+          fromName: job.clientName || "FreelanceHunter 客戶",
+          subject: job.title || "",
+          bodyText: job.description || "",
+          receivedAt: job.postedAt || new Date(),
+          aiConfidence: "high",
+          externalLink: job.jobUrl,
+          status: "pending_send",
+          fhJobId: job.id,
+          replyTrackingId,
+        } as any)
+        .$returningId();
+      fhInquiryId = inserted?.id;
+      createdInquiry = !!fhInquiryId;
+    } catch (e) {
+      console.warn(`[FH Backfill] Failed to create inquiry for job ${job.jobId}:`, e);
+    }
   }
 
   const sendResult = await sendFHFirstEmail(
@@ -80,7 +94,7 @@ async function sendFirstEmailWithTracking(job: {
     return true;
   }
 
-  if (fhInquiryId) {
+  if (createdInquiry && fhInquiryId) {
     await db.delete(emailInquiries).where(eq(emailInquiries.id, fhInquiryId));
   }
   return false;

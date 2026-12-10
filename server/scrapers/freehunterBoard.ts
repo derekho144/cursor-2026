@@ -585,6 +585,13 @@ export async function scrapeFreehunterBoard(
                   await db.update(emailInquiries).set({ status: "pending" }).where(eq(emailInquiries.id, fhInquiryId));
                 }
                 console.log(`[FreehunterBoard] Auto first email sent for job ${job.jobId} (inquiryId: ${fhInquiryId})`);
+              } else if (fhInquiryId) {
+                // Drop orphan tracking row so backfill/manual send do not create a
+                // second inquiry for the same job (duplicate 24h follow-ups).
+                await db.delete(emailInquiries).where(eq(emailInquiries.id, fhInquiryId));
+                console.warn(
+                  `[FreehunterBoard] Auto email send failed for job ${job.jobId}; removed orphan inquiry #${fhInquiryId}`
+                );
               }
               // Skip the normal insert below since we already inserted
               continue;

@@ -1991,6 +1991,24 @@ export async function updateEmailInquiryTracking(resendMessageId: string, opened
 
 const MAX_FOLLOW_UP_RETRIES = 3;
 
+/** Keep the lowest inquiry id per FH job — prevents multi-row follow-up claims. */
+export function pickOneInquiryIdPerFhJob(
+  rows: Array<{ inquiryId: number; fhJobId: number | null | undefined }>,
+  limit = 20
+): number[] {
+  const seenFhJobs = new Set<number>();
+  const out: number[] = [];
+  for (const row of rows) {
+    const jobKey = Number(row.fhJobId);
+    if (!Number.isFinite(jobKey) || jobKey <= 0) continue;
+    if (seenFhJobs.has(jobKey)) continue;
+    seenFhJobs.add(jobKey);
+    out.push(row.inquiryId);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 /**
  * Returns FH email inquiries eligible for a follow-up email:
  * - First email sent >= 24 hours ago (freehunterJobs.firstEmailSentAt)
@@ -2136,15 +2154,22 @@ export async function getFHJobsPendingFollowUp(): Promise<Array<{
   - Pass NOT EXISTS filter: ${passNotExists?.count ?? 0}
   - Blocked details: ${JSON.stringify(blockedRows.map(r => ({ id: r.inquiryId, from: r.fromEmail, status: r.status, replyCount: r.replyCount })))}`);
 
-  // Step 1: Select eligible inquiry IDs (plain SELECT, safe for concurrent reads)
+  // Step 1: Select eligible inquiry IDs (plain SELECT, safe for concurrent reads).
+  // Multiple email_inquiries can share one fhJobId (Gmail 📬 notification ignored row +
+  // board/backfill tracking row; failed-send orphans). Claim must be one-per-job or the
+  // same client gets duplicate follow-ups in one run.
   const candidateRows = await db
-    .select({ inquiryId: emailInquiries.id })
+    .select({
+      inquiryId: emailInquiries.id,
+      fhJobId: emailInquiries.fhJobId,
+    })
     .from(emailInquiries)
     .innerJoin(freehunterJobs, eq(freehunterJobs.id, emailInquiries.fhJobId))
     .where(
       and(
         isNotNull(emailInquiries.fhJobId),
         isNull((emailInquiries as any).followUpSentAt),
+        isNull(freehunterJobs.followUpSentAt),
         isNotNull(freehunterJobs.firstEmailSentAt),
         lte(freehunterJobs.firstEmailSentAt, TWENTY_FOUR_HOURS_AGO),
         inArray(emailInquiries.status, ["pending", "pending_send", "ignored"]),
@@ -2157,16 +2182,22 @@ export async function getFHJobsPendingFollowUp(): Promise<Array<{
         // which already prevents follow-ups from being sent.
       )
     )
-    .limit(20);
+    .orderBy(emailInquiries.id)
+    .limit(80);
 
-  if (candidateRows.length === 0) {
+  // One claim per FH job (lowest inquiry id wins — rows are ordered by id ASC).
+  const dedupedCandidates = pickOneInquiryIdPerFhJob(candidateRows, 20);
+
+  if (dedupedCandidates.length === 0) {
     console.log(`[FH Follow-up] No candidates after all filters.`);
     return [];
   }
 
-  console.log(`[FH Follow-up] ${candidateRows.length} candidate(s) passed all filters, claiming with SENTINEL...`);
+  console.log(
+    `[FH Follow-up] ${dedupedCandidates.length} candidate(s) after per-job dedupe (from ${candidateRows.length} rows), claiming with SENTINEL...`
+  );
 
-  const candidateIds = candidateRows.map((r) => r.inquiryId);
+  const candidateIds = dedupedCandidates;
 
   // Step 2: Atomic claim - UPDATE with sentinel only for rows still NULL
   // (concurrent runners that lost the race will update 0 rows for those IDs)
@@ -2227,14 +2258,40 @@ export async function resetFollowUpSentinel(inquiryId: number, errorMessage?: st
 
 /**
  * Mark a follow-up email as sent for the given emailInquiry.
- * Also updates the linked freehunterJob's followUpSentAt.
+ * Also updates the linked freehunterJob's followUpSentAt and stamps every
+ * sibling inquiry for the same fhJobId so multi-row tracking cannot re-send.
  */
 export async function markFollowUpSent(inquiryId: number): Promise<void> {
   const db = await getDb();
   if (!db) return;
   const now = new Date();
 
-  // Update emailInquiries
+  const inquiry = await db
+    .select()
+    .from(emailInquiries)
+    .where(eq(emailInquiries.id, inquiryId))
+    .limit(1)
+    .then((rows) => rows[0]);
+
+  if (inquiry?.fhJobId) {
+    await db.execute(sql`
+      UPDATE email_inquiries
+      SET follow_up_sent_at = ${now},
+          follow_up_retry_count = 0,
+          follow_up_last_error = NULL
+      WHERE fh_job_id = ${inquiry.fhJobId}
+        AND (follow_up_sent_at IS NULL
+             OR follow_up_sent_at = ${new Date("1970-01-01T00:00:01.000Z")})
+    `);
+    await db
+      .update(freehunterJobs)
+      .set({
+        followUpSentAt: now,
+      })
+      .where(eq(freehunterJobs.id, inquiry.fhJobId));
+    return;
+  }
+
   await db.execute(sql`
     UPDATE email_inquiries
     SET follow_up_sent_at = ${now},
@@ -2242,14 +2299,6 @@ export async function markFollowUpSent(inquiryId: number): Promise<void> {
         follow_up_last_error = NULL
     WHERE id = ${inquiryId}
   `);
-
-  // Also update freehunterJobs if this inquiry is linked to one
-  const inquiry = await db.select().from(emailInquiries).where(eq(emailInquiries.id, inquiryId)).limit(1).then(rows => rows[0]);
-  if (inquiry?.fhJobId) {
-    await db.update(freehunterJobs).set({
-      followUpSentAt: now,
-    }).where(eq(freehunterJobs.id, inquiry.fhJobId));
-  }
 }
 
 // ─── Service Type Profitability Analysis ─────────────────────────────────────
