@@ -8,6 +8,7 @@ import {
   formatQuoteCostExpenseDescription,
   resolveExpenseDateFromQuote,
 } from "./quoteCostExpenseSync";
+import { adExpenseDuplicateIdsToDelete } from "./adExpenseUpsert";
 import {
   adExpenses,
   adPlatformConfigs,
@@ -474,43 +475,101 @@ export async function deleteQuote(id: number) {
 }
 
 // ─── Ad Expenses ──────────────────────────────────────────────────
+let adExpensesPlatformMonthUniqueReady = false;
+
+/**
+ * Dedupe sibling (platform,year,month) rows then enforce UNIQUE.
+ * Idempotent — safe to call on every upsert until the index exists.
+ */
+export async function ensureAdExpensesPlatformMonthUnique(): Promise<void> {
+  if (adExpensesPlatformMonthUniqueReady) return;
+  const db = await getDb();
+  if (!db) return;
+
+  try {
+    const rows = await db
+      .select({
+        id: adExpenses.id,
+        platform: adExpenses.platform,
+        year: adExpenses.year,
+        month: adExpenses.month,
+      })
+      .from(adExpenses);
+    const deleteIds = adExpenseDuplicateIdsToDelete(rows);
+    if (deleteIds.length > 0) {
+      // Chunk deletes to keep SQL short if many duplicates accumulated.
+      for (let i = 0; i < deleteIds.length; i += 200) {
+        const chunk = deleteIds.slice(i, i + 200);
+        await db.delete(adExpenses).where(inArray(adExpenses.id, chunk));
+      }
+      console.warn(
+        `[ad_expenses] Removed ${deleteIds.length} duplicate platform/month row(s) before unique index`
+      );
+    }
+  } catch (err) {
+    console.warn(
+      "[ad_expenses] dedupe before unique index:",
+      String((err as Error)?.message || err).slice(0, 200)
+    );
+  }
+
+  try {
+    await db.execute(sql.raw(
+      "CREATE UNIQUE INDEX `ad_expenses_platform_year_month_uidx` ON `ad_expenses` (`platform`, `year`, `month`)"
+    ));
+  } catch (err) {
+    const msg = String((err as any)?.message || err);
+    if (!/Duplicate key name|already exists/i.test(msg)) {
+      console.warn("[ad_expenses] CREATE UNIQUE INDEX:", msg.slice(0, 200));
+      return;
+    }
+  }
+  adExpensesPlatformMonthUniqueReady = true;
+}
+
+/**
+ * Atomic upsert for one platform calendar month.
+ * Relies on UNIQUE(platform, year, month) so concurrent syncs cannot insert siblings.
+ */
 export async function upsertAdExpense(data: InsertAdExpense) {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
 
-  const existing = await db
-    .select()
+  await ensureAdExpensesPlatformMonthUnique();
+
+  const now = new Date();
+  const {
+    id: _id,
+    platform,
+    year,
+    month,
+    createdAt: _createdAt,
+    ...updateFields
+  } = data as InsertAdExpense & { id?: number };
+
+  await db
+    .insert(adExpenses)
+    .values({ ...data, updatedAt: now })
+    .onDuplicateKeyUpdate({
+      set: {
+        ...updateFields,
+        updatedAt: now,
+      },
+    });
+
+  const [row] = await db
+    .select({ id: adExpenses.id })
     .from(adExpenses)
     .where(
       and(
-        eq(adExpenses.platform, data.platform),
-        eq(adExpenses.year, data.year),
-        eq(adExpenses.month, data.month)
+        eq(adExpenses.platform, platform),
+        eq(adExpenses.year, year),
+        eq(adExpenses.month, month)
       )
     )
     .limit(1);
-
-  if (existing.length > 0) {
-    await db
-      .update(adExpenses)
-      .set({ ...data, updatedAt: new Date() })
-      .where(eq(adExpenses.id, existing[0].id));
-    return existing[0].id;
-  } else {
-    await db.insert(adExpenses).values(data);
-    const [newRecord] = await db
-      .select()
-      .from(adExpenses)
-      .where(
-        and(
-          eq(adExpenses.platform, data.platform),
-          eq(adExpenses.year, data.year),
-          eq(adExpenses.month, data.month)
-        )
-      )
-      .limit(1);
-    return newRecord.id;
-  }
+  if (!row) throw new Error("ad_expenses upsert failed to resolve row id");
+  return row.id;
 }
 
 export async function getAdExpenses(opts: { year?: number; month?: number; platform?: string }) {

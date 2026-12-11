@@ -11,6 +11,7 @@ import {
   json,
   tinyint,
   mediumtext,
+  uniqueIndex,
 } from "drizzle-orm/mysql-core";
 
 export const users = mysqlTable("users", {
@@ -203,23 +204,35 @@ export type AirwallexPaymentLink = typeof airwallexPaymentLinks.$inferSelect;
 export type InsertAirwallexPaymentLink = typeof airwallexPaymentLinks.$inferInsert;
 
 // ─── Ad Expenses (廣告開支) ────────────────────────────────────────
-export const adExpenses = mysqlTable("ad_expenses", {
-  id: int("id").autoincrement().primaryKey(),
-  platform: mysqlEnum("platform", ["hellotoby", "360pro", "freehunter", "google_ads"]).notNull(),
-  year: int("year").notNull(),
-  month: int("month").notNull(),
-  amount: decimal("amount", { precision: 10, scale: 2 }).notNull(),
-  currency: varchar("currency", { length: 8 }).notNull().default("HKD"),
-  impressions: int("impressions"),
-  clicks: int("clicks"),
-  conversions: int("conversions"),
-  notes: text("notes"),
-  isAutoSynced: int("isAutoSynced").notNull().default(0),
-  refundAmount: decimal("refundAmount", { precision: 10, scale: 2 }).notNull().default("0"),
-  rawData: json("rawData"),
-  createdAt: timestamp("createdAt").defaultNow().notNull(),
-  updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-});
+export const adExpenses = mysqlTable(
+  "ad_expenses",
+  {
+    id: int("id").autoincrement().primaryKey(),
+    platform: mysqlEnum("platform", ["hellotoby", "360pro", "freehunter", "google_ads"]).notNull(),
+    year: int("year").notNull(),
+    month: int("month").notNull(),
+    amount: decimal("amount", { precision: 10, scale: 2 }).notNull(),
+    currency: varchar("currency", { length: 8 }).notNull().default("HKD"),
+    impressions: int("impressions"),
+    clicks: int("clicks"),
+    conversions: int("conversions"),
+    notes: text("notes"),
+    isAutoSynced: int("isAutoSynced").notNull().default(0),
+    refundAmount: decimal("refundAmount", { precision: 10, scale: 2 }).notNull().default("0"),
+    rawData: json("rawData"),
+    createdAt: timestamp("createdAt").defaultNow().notNull(),
+    updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
+  },
+  (table) => ({
+    // One spend row per platform calendar month — prevents TOCTOU duplicate inserts
+    // from concurrent UI/scheduler syncs double-counting dashboard adSpend.
+    platformYearMonthUidx: uniqueIndex("ad_expenses_platform_year_month_uidx").on(
+      table.platform,
+      table.year,
+      table.month
+    ),
+  })
+);
 
 export type AdExpense = typeof adExpenses.$inferSelect;
 export type InsertAdExpense = typeof adExpenses.$inferInsert;

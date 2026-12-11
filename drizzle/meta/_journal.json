@@ -519,6 +519,13 @@
       "when": 1794885000000,
       "tag": "0073_delivery_receipt_enabled",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "5",
+      "when": 1797005000000,
+      "tag": "0074_ad_expenses_platform_month_unique",
+      "breakpoints": true
     }
   ]
 }
