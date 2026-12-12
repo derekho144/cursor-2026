@@ -1,4 +1,5 @@
 import { formatQuoteDateRange } from "../../shared/quoteDate";
+import { getQuoteTerms } from "../../shared/quoteTerms";
 /**
  * quotePdf.ts
  * PDF generation helpers for JD Studio quotations and receipts.
@@ -321,12 +322,8 @@ export function generateQuotePdfHtml(
       : "",
   ].join("");
 
-  const termsItems = [
-    "訂金不設退款 &middot; Deposit is non-refundable",
-    "因不可抗力（如天災、疫情等）導致拍攝無法進行，雙方可協商改期，但不能取消 &middot; In case of force majeure (e.g. natural disaster, pandemic), rescheduling may be arranged by mutual agreement, but cancellation is not permitted",
-    "本報價單經客戶簽署或以任何形式確認後，即視為具有法律效力之合約，雙方均受其條款約束 &middot; This quotation, once signed or confirmed by the client in any form, constitutes a legally binding contract and both parties shall be bound by its terms.",
-  ]
-    .map((t) => `<li style="margin-bottom:5px;font-size:9.5px;color:#444;line-height:1.7;">${t}</li>`)
+  const termsItems = getQuoteTerms(quote.serviceType, docType)
+    .map((t) => `<li style="margin-bottom:5px;font-size:9.5px;color:#444;line-height:1.7;">${escapeHtml(t)}</li>`)
     .join("");
 
   return `<!DOCTYPE html>

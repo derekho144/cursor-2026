@@ -14,6 +14,7 @@ import { SERVICE_LABELS } from "@/lib/serviceLabels";
 import { LOGO_BASE64_URL } from "@/lib/logoBase64";
 import { sanitizeQuoteNotesForClientPdf } from "@shared/inquiryDraftReadiness";
 import { QUOTE_PRINT_DESIGN } from "@shared/quotePrintDesign";
+import { getQuoteTerms } from "@shared/quoteTerms";
 import {
   SECTION_B_OPTION_LABEL,
   isQuoteSectionHeader,
@@ -23,12 +24,6 @@ import {
 
 // Use inlined base64 logo to avoid CDN dependency - prevents print crash when CDN is slow
 const LOGO_URL = LOGO_BASE64_URL;
-
-const TERMS = [
-  "訂金不設退款 · Deposit is non-refundable",
-  "因不可抗力（如天災、疫情等）導致拍攝無法進行，雙方可協商改期，但不能取消 · In case of force majeure (e.g. natural disaster, pandemic), rescheduling may be arranged by mutual agreement, but cancellation is not permitted",
-  "本報價單經客戶簽署或以任何形式確認後，即視為具有法律效力之合約，雙方均受其條款約束 · This quotation, once signed or confirmed by the client in any form, constitutes a legally binding contract and both parties shall be bound by its terms.",
-];
 
 function formatDate(d: string | Date) {
   return new Date(d)
@@ -617,7 +612,7 @@ export default function QuotePrintPage() {
         <div style={S.termsSection}>
           <div style={{ ...S.sectionLabel, marginBottom: 10 }}>TERMS &amp; CONDITIONS</div>
           <ul style={{ paddingLeft: 18 }}>
-            {TERMS.map((t, i) => (
+            {getQuoteTerms(quote.serviceType, isReceipt ? "RECEIPT" : "QUOTATION").map((t, i) => (
               <li key={i} style={{ marginBottom: 5, fontSize: 9.5, color: "#444", lineHeight: 1.7 }}>{t}</li>
             ))}
           </ul>
