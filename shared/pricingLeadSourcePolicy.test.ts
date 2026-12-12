@@ -79,4 +79,15 @@ describe("pricingLeadSourcePolicy", () => {
     expect(hi.scope).toBe("global");
     expect(hi.softFactor).toBe(1);
   });
+
+  it("does not promise a global historical price when comparable samples are missing", () => {
+    const pick = resolvePlatformSuggestRows({ matchedAccepted: [], leadSource: "Google" });
+    expect(pick.note).toContain("同類樣本未達門檻不提供歷史價");
+    expect(pick.note).toContain("已知固定基準作人工覆核");
+    expect(pick.note).toContain("整體定價信心門檻");
+    expect(pick.note).not.toContain("暫時用整體成交中位");
+    const noSource = resolvePlatformSuggestRows({ matchedAccepted: [], leadSource: null });
+    expect(noSource.note).toContain("必須通過樣本及信心門檻");
+    expect(noSource.note).not.toContain("會改用該來源歷史成交");
+  });
 });

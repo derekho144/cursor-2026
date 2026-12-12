@@ -54,7 +54,7 @@ export function platformSuggestNote(input: {
 }): string {
   const { leadSource, tier, scope, platformAcceptedCount } = input;
   if (!leadSource) {
-    return "未選詢價來源：建議價用整體已接受成交；選好平台後會改用該來源歷史成交。";
+    return "未選詢價來源：只核對同條件已接受成交；選好平台後會再篩選該來源。必須通過樣本及信心門檻先提供歷史價，未達標只可用已知固定基準作人工覆核。";
   }
   if (scope === "exact") {
     return `已按「${leadSource}」已接受成交中位（${platformAcceptedCount} 筆）——唔係人工折扣。`;
@@ -68,7 +68,7 @@ export function platformSuggestNote(input: {
           : "同類平台";
     return `「${leadSource}」單平台樣本不足，改用${tierLabel}已接受成交（${platformAcceptedCount} 筆）。`;
   }
-  return `「${leadSource}」同層已接受樣本仍少（${platformAcceptedCount} 筆），暫時用整體成交中位；唔會用無證據嘅 ×0.9／×1.08 微調。累積夠 ${PLATFORM_SUGGEST_MIN_SAMPLES} 筆先跟平台價。`;
+  return `「${leadSource}」平台／同層樣本不足（${platformAcceptedCount} 筆），仍只核對同範圍成交；同類樣本未達門檻不提供歷史價，只顯示已知固定基準作人工覆核。平台篩選至少需 ${PLATFORM_SUGGEST_MIN_SAMPLES} 筆，亦須通過整體定價信心門檻；唔會用無證據嘅 ×0.9／×1.08 微調。`;
 }
 
 /**
