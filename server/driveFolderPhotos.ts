@@ -110,14 +110,14 @@ async function listViaEmbedHtml(folderId: string): Promise<DrivePhoto[]> {
   if (!res.ok) return [];
   const html = await res.text();
   const ids = new Set<string>();
-  for (const m of html.matchAll(/\/file\/d\/([a-zA-Z0-9_-]{10,})/g)) {
+  for (const m of Array.from(html.matchAll(/\/file\/d\/([a-zA-Z0-9_-]{10,})/g))) {
     ids.add(m[1]!);
   }
-  for (const m of html.matchAll(/data-id="([a-zA-Z0-9_-]{20,})"/g)) {
+  for (const m of Array.from(html.matchAll(/data-id="([a-zA-Z0-9_-]{20,})"/g))) {
     ids.add(m[1]!);
   }
   // Drive often embeds ids as \x22ID\x22
-  for (const m of html.matchAll(/\\x22([a-zA-Z0-9_-]{25,33})\\x22/g)) {
+  for (const m of Array.from(html.matchAll(/\\x22([a-zA-Z0-9_-]{25,33})\\x22/g))) {
     ids.add(m[1]!);
   }
   // Skip the folder id itself

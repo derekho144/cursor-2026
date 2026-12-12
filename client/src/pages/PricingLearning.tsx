@@ -11,6 +11,8 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -42,6 +44,37 @@ import { DURATION_PACKAGE_OPTIONS } from "@shared/quoteDurationPackage";
 function money(n: number) {
   return `HK$ ${n.toLocaleString("en-HK")}`;
 }
+
+function percent(n: number | null | undefined) {
+  return n == null || !Number.isFinite(n) ? "—" : `${n.toLocaleString("zh-HK", { maximumFractionDigits: 1 })}%`;
+}
+
+const EXCLUSION_REASON_LABELS: Record<string, string> = {
+  before_learning_start: "日期政策：早於學習起點",
+  excluded_service_type: "服務政策：此服務不納入學習",
+  manually_excluded_quote_number: "政策：報價編號已手動排除",
+  edited_quote_self_sample: "自樣本保護：排除正在編輯的報價",
+  future_created_at: "時間政策：開單日期晚於評估時間",
+  future_shooting_date: "時間政策：拍攝日期尚未到",
+  updated_after_as_of: "時間政策：更新晚於評估時間",
+  prediction_after_as_of: "時間政策：預測保存晚於評估時間",
+  outcome_after_as_of: "時間政策：成交結果晚於評估時間",
+  invalid_as_of: "無法識別評估時間",
+  invalid_created_at: "無法識別開單日期",
+  invalid_updated_at: "無法識別更新日期",
+  invalid_shooting_date: "無法識別拍攝日期",
+  missing_prospective_accepted_outcome: "尚缺已接受結果的前瞻證據",
+  prospective_outcome_not_accepted: "前瞻結果不是已接受成交",
+  no_paid_learning_scope: "未有可學習的已收費範圍 · 需人手覆核",
+  no_paid_photography_scope: "未有已收費攝影項目 · 需人手覆核",
+  video_only_product_sample: "產品類只有錄影收費 · 需人手覆核服務範圍",
+  workshop_only_product_sample: "產品類只有工作坊收費 · 需人手覆核服務範圍",
+  ambiguous_paid_photography_quantity: "已收費攝影數量不明確 · 需人手覆核",
+  structured_shot_count_conflicts_paid_photography_quantity: "交付張數與已收費攝影數量不符 · 需人手覆核",
+  prospective_current_scope_changed: "目前報價範圍已變更 · 需人手覆核",
+  prospective_scope_changed: "成交時範圍與原預測不符 · 需人手覆核",
+  prospective_price_changed_after_outcome: "成交後價格已變更 · 需人手覆核",
+};
 
 function StatCard({
   label,
@@ -177,6 +210,10 @@ export default function PricingLearning() {
     undefined,
     { refetchOnWindowFocus: false }
   );
+  const validationQuery = trpc.pricingLearning.validation.useQuery(undefined, {
+    refetchOnWindowFocus: false,
+  });
+  const validation = validationQuery.data;
   const utils = trpc.useUtils();
   const backfillMutation = trpc.pricingLearning.backfillStructured.useMutation({
     onSuccess: (r) => {
@@ -302,15 +339,81 @@ export default function PricingLearning() {
           />
           <StatCard
             icon={Target}
-            label="資料質素分"
-            value={`${overview?.dataQuality?.score ?? 0}`}
-            sub={
-              overview?.aiAccuracy
-                ? `AI 對照 ±${overview.aiAccuracy.avgAbsErrorPct}% · ${overview.aiAccuracy.pairedCount} 筆`
-                : "結構化時數+人手愈高愈準"
-            }
+            label="基本欄位完整度"
+            value={`${overview?.dataQuality?.score ?? 0}%`}
+            sub="只代表基本欄位齊全；不是價格預測準確率，100% 也不保證價格正確"
           />
         </div>
+
+        <section className="p-4 rounded space-y-4" style={{ background: "#0f0f0f", border: "1px solid rgba(212,168,67,0.18)" }}>
+          <h2 className="text-sm" style={{ color: "#d4a843" }}>固定基線 → 同條件可比修正 → 新報價前瞻驗證</h2>
+          <ol className="grid md:grid-cols-3 gap-3 text-xs text-muted-foreground">
+            <li><strong className="text-foreground">1. 固定基線</strong><p className="mt-1">以版本化固定規則作起點，屬人工覆核參考，不是已學習可信價。</p></li>
+            <li><strong className="text-foreground">2. 同條件可比修正</strong><p className="mt-1">只以同服務及可比拍攝範圍的歷史修正；隔離資料、未來成交及自身報價不作樣本。</p></li>
+            <li><strong className="text-foreground">3. 新報價前瞻驗證</strong><p className="mt-1">新單建立時自動保存接受前原始預測、基線和規則版本；之後不回寫原預測，等真實結果再驗證。查閱建議不會建立快照。</p></li>
+          </ol>
+          {validationQuery.isLoading ? (
+            <p className="text-xs text-muted-foreground" role="status">載入新報價驗證…</p>
+          ) : validationQuery.isError ? (
+            <p className="text-xs text-muted-foreground" role="alert">新報價驗證暫時未能載入；尚未證明更準。</p>
+          ) : (
+            <>
+              <p className="text-xs" style={{ color: "#fbbf24" }}>
+                {!validation?.ruleVersion || !validation.evaluatedCount || validation.meanAbsoluteErrorPct == null || validation.baselineMeanAbsoluteErrorPct == null
+                  ? "尚未證明更準：暫無足夠同口徑新報價結果可與固定基線比較。"
+                  : `後端驗證狀態：${validation.improvementStatus}；只代表已評估新單的結果，不保證下一張報價更準。`}
+              </p>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                <StatCard icon={Camera} label="新報價快照" value={String(validation?.totalSnapshots ?? 0)} sub={`規則 ${validation?.ruleVersion || "—"} · 待結果 ${validation?.pendingCount ?? 0}`} />
+                <StatCard icon={Target} label="已評估成交" value={String(validation?.evaluatedCount ?? 0)} sub={`接受 ${validation?.acceptedCount ?? 0} · 拒絕 ${validation?.rejectedCount ?? 0} · 接受率 ${percent(validation?.acceptanceRate)}`} />
+                <StatCard icon={Target} label="預測平均絕對誤差" value={percent(validation?.meanAbsoluteErrorPct)} sub={`同組固定基線 ${percent(validation?.baselineMeanAbsoluteErrorPct)}`} />
+                <StatCard icon={Target} label="已記錄成本餘額比率" value={percent(validation?.grossMarginPct)} sub={`有成本記錄 ${validation?.costCoverageCount ?? 0} 筆；並非完整毛利`} />
+              </div>
+              <div className="text-xs text-muted-foreground space-y-1">
+                <p>±15% 內 {percent(validation?.within15Pct)} · ±30% 內 {percent(validation?.within30Pct)} · 範圍不符 {validation?.scopeMismatchCount ?? 0}（排除評估）</p>
+                <p>同組基線配對 {validation?.pairedComparisonCount ?? 0} 筆 · 舊版本快照 {validation?.previousVersionSnapshots ?? 0} 筆（不納入當期統計）。</p>
+                <p>誤差＝（預測攝影淨額 − 已成交攝影淨額）／已成交攝影淨額 × 100%。模型與固定基線的平均絕對誤差只以同一組已接受配對樣本比較；拒單只計接受率，不計價格準確性。舊版本及已變更範圍不混入當期驗證。</p>
+                <p>沒有基線配對時，模型誤差僅供單獨觀察，不能比較基線優劣；不足新單結果仍然尚未證明更準。</p>
+                <p>成本只包括已記錄的報價成本；成本未確認完整，並非完整毛利。無成本記錄顯示「—」，不當作零成本。</p>
+                <p>成本餘額以已成交全單淨額減已記錄成本計算，與上面的攝影淨額誤差口徑不同。{validation?.costNote}</p>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead><tr className="text-muted-foreground">
+                    <th className="text-left py-2 font-normal">新報價／預測保存時間</th><th className="text-left py-2 font-normal">狀態</th>
+                    <th className="text-right py-2 font-normal">原預測淨額</th><th className="text-right py-2 font-normal">固定基線</th>
+                    <th className="text-right py-2 font-normal">成交淨額</th><th className="text-right py-2 font-normal">誤差</th>
+                    <th className="text-right py-2 font-normal">已記錄成本</th><th className="text-right py-2 font-normal">已記錄成本餘額／比率</th>
+                  </tr></thead>
+                  <tbody>
+                    {(validation?.rows ?? []).length === 0 ? <tr><td colSpan={8} className="py-4 text-center text-muted-foreground">暫無新報價驗證資料；尚未證明更準。</td></tr> : (validation?.rows ?? []).map((row) => (
+                      <tr key={`${row.quoteId}-${row.capturedAt}`} style={{ borderTop: "1px solid rgba(255,255,255,0.04)" }}>
+                        <td className="py-2"><button type="button" className="text-left hover:underline" style={{ color: "#d4a843" }} onClick={() => setLocation(`/quotes/${row.quoteId}`)}>{row.quoteNumber}</button><div className="text-muted-foreground mt-0.5">{row.capturedAt}</div><div className="text-muted-foreground">{row.ruleVersion}{row.ruleVersion !== validation?.ruleVersion ? " · 舊版本（不納入）" : ""}{row.scopeMatches === false ? " · 範圍不符（不納入）" : ""}</div></td>
+                        <td className="py-2 text-muted-foreground">{({ accepted: "已接受", rejected: "已拒絕", pending: "待結果", scope_mismatch: "範圍不符" } as Record<string, string>)[row.status] ?? row.status}</td>
+                        <td className="py-2 text-right">{money(row.predictedNet)}</td><td className="py-2 text-right">{row.baselineNet == null ? "—" : money(row.baselineNet)}</td>
+                        <td className="py-2 text-right">{row.status === "rejected" ? "—（拒絕，非成交）" : row.status !== "accepted" || row.actualNet == null ? "—" : money(row.actualNet)}</td><td className="py-2 text-right">{percent(row.errorPct)}</td>
+                        <td className="py-2 text-right">{row.cost == null ? "—" : money(row.cost)}</td><td className="py-2 text-right">{row.cost == null || row.actualTotal == null || row.grossMarginPct == null ? "—" : `${money(row.actualTotal - row.cost)} / ${percent(row.grossMarginPct)}`}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </section>
+
+        <section className="p-4 rounded space-y-3" style={{ background: "#0f0f0f", border: "1px solid rgba(212,168,67,0.18)" }}>
+          <h2 className="text-sm" style={{ color: "#d4a843" }}>不納入學習（包括日期及服務政策） · {overview?.excludedQuoteCount ?? 0} 筆</h2>
+          <p className="text-xs text-muted-foreground">日期、服務及排除政策不代表報價有錯；只有範圍不符、收費缺失或數量衝突等標記需人手覆核。此處為唯讀，不會修正、重新分類或改寫報價。總數使用後端全部筆數，僅顯示前 20 筆。</p>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead><tr className="text-muted-foreground"><th className="text-left py-1 font-normal">報價</th><th className="text-left py-1 font-normal">服務類型</th><th className="text-left py-1 font-normal">不納入原因／覆核標記</th></tr></thead>
+              <tbody>{(overview?.excludedQuotes ?? []).length === 0 ? <tr><td colSpan={3} className="py-3 text-muted-foreground">暫無不納入學習的報價資料。</td></tr> : (overview?.excludedQuotes ?? []).slice(0, 20).map((row) => (
+                <tr key={row.id} style={{ borderTop: "1px solid rgba(255,255,255,0.04)" }}><td className="py-2"><button type="button" className="hover:underline" style={{ color: "#d4a843" }} onClick={() => setLocation(`/quotes/${row.id}`)}>{row.quoteNumber}</button></td><td className="py-2 text-muted-foreground">{SERVICE_LABELS[row.serviceType] ?? row.serviceType}</td><td className="py-2 text-muted-foreground">{row.reasons.map((reason) => EXCLUSION_REASON_LABELS[reason] ?? `其他不納入條件（${reason}）`).join("；")}</td></tr>
+              ))}</tbody>
+            </table>
+          </div>
+        </section>
 
         {/* Data quality */}
         <div
@@ -322,7 +425,7 @@ export default function PricingLearning() {
               className="text-xs"
               style={{ color: "#d4a843", letterSpacing: "0.12em", textTransform: "uppercase" }}
             >
-              準確率 · 資料質素
+              基本欄位完整度 · 歷史 AI 對照（非前瞻驗證）
             </div>
             <button
               type="button"
@@ -356,7 +459,7 @@ export default function PricingLearning() {
               </span>
             </div>
             <div>
-              缺資料{" "}
+              缺基本欄位（後端全部筆數）{" "}
               <span style={{ color: "#e8e0d0" }}>
                 {overview?.coverage.incompleteCount ?? 0}
               </span>
@@ -371,6 +474,50 @@ export default function PricingLearning() {
               {overview?.pricePerHour ? "/h" : ""}
             </div>
           </div>
+          {(overview?.monthlyAiAccuracy?.length ?? 0) > 0 && (
+            <div className="pt-3 space-y-2">
+              <p className="text-xs text-muted-foreground">此舊指標以目前全單報價對照已保存 AI 估價，百分比以 AI 估價為分母；不是實付價格、成本或接受前固定預測的準確率。已拒絕報價的對照亦不是成交結果。</p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs" style={{ color: "#d4a843", letterSpacing: "0.08em" }}>
+                  歷史 AI 對照 · 按拍攝月（無拍攝日則開單月）
+                </div>
+                <div className="text-[10px] text-muted-foreground">
+                  目前全單報價對照已保存 AI 估價；非接受前固定預測，不證明更準
+                </div>
+              </div>
+              <div className="h-56 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={overview?.monthlyAiAccuracy ?? []} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                    <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
+                    <XAxis dataKey="month" tick={{ fill: "#888", fontSize: 10 }} />
+                    <YAxis unit="%" tick={{ fill: "#888", fontSize: 10 }} />
+                    <Tooltip
+                      contentStyle={{ background: "#111", border: "1px solid rgba(212,168,67,0.3)", fontSize: 11 }}
+                      formatter={(value: number, name: string, item: { payload?: { pairedCount?: number } }) => [
+                        `${value}%${name === "平均絕對誤差" ? `（${item.payload?.pairedCount ?? 0} 筆）` : ""}`,
+                        name,
+                      ]}
+                    />
+                    <Line type="monotone" dataKey="avgAbsErrorPct" name="平均絕對誤差" stroke="#d4a843" strokeWidth={2} dot={{ r: 3 }} />
+                    <Line type="monotone" dataKey="within15Rate" name="±15% 內比例" stroke="#7cb9a7" strokeWidth={2} dot={{ r: 3 }} />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead><tr style={{ color: "#777" }}><th className="text-left py-1 font-normal">月份</th><th className="text-right py-1 font-normal">樣本</th><th className="text-right py-1 font-normal">平均絕對誤差</th><th className="text-right py-1 font-normal">±15% 內</th></tr></thead>
+                  <tbody>{(overview?.monthlyAiAccuracy ?? []).map((r) => (
+                    <tr key={r.month} style={{ borderTop: "1px solid rgba(255,255,255,0.04)" }}>
+                      <td className="py-1.5" style={{ color: "#e8e0d0" }}>{r.month}</td>
+                      <td className="py-1.5 text-right text-muted-foreground">{r.pairedCount}</td>
+                      <td className="py-1.5 text-right" style={{ color: "#d4a843" }}>{r.avgAbsErrorPct}%</td>
+                      <td className="py-1.5 text-right text-muted-foreground">{r.within15Rate}%{r.pairedCount < 5 ? " · 低樣本" : ""}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            </div>
+          )}
           <ul className="text-xs text-muted-foreground space-y-1 list-disc pl-4">
             {(overview?.dataQuality?.tips ?? []).map((t) => (
               <li key={t}>{t}</li>
@@ -378,6 +525,7 @@ export default function PricingLearning() {
           </ul>
           {(overview?.dataQuality?.incomplete?.length ?? 0) > 0 && (
             <div className="overflow-x-auto pt-1">
+              <p className="text-xs text-muted-foreground mb-2">缺基本欄位共 {overview?.coverage.incompleteCount ?? 0} 筆（後端全部筆數）；下表僅顯示最多 16 筆，不以列表長度作總數。</p>
               <table className="w-full text-xs">
                 <thead>
                   <tr style={{ color: "#777" }}>
@@ -452,11 +600,11 @@ export default function PricingLearning() {
               className="text-xs"
               style={{ color: "#d4a843", letterSpacing: "0.12em", textTransform: "uppercase" }}
             >
-              勝率 · 時長套餐 · 拒絕原因
+              歷史接受率 · 時長套餐 · 拒絕原因相關性
             </div>
             <div className="grid grid-cols-2 md:grid-cols-3 gap-2 text-xs text-muted-foreground">
               <div>
-                整體勝率{" "}
+                整體歷史接受率{" "}
                 <span style={{ color: "#e8e0d0" }}>
                   {(overview as any).winAnalytics.overall?.winPct ?? "—"}%
                 </span>
@@ -466,13 +614,13 @@ export default function PricingLearning() {
                 </span>
               </div>
               <div>
-                活動攝影勝率{" "}
+                活動攝影歷史接受率{" "}
                 <span style={{ color: "#e8e0d0" }}>
                   {(overview as any).winAnalytics.corporateEvent?.winPct ?? "—"}%
                 </span>
               </div>
               <div>
-                時數類勝率{" "}
+                時數類歷史接受率{" "}
                 <span style={{ color: "#e8e0d0" }}>
                   {(overview as any).winAnalytics.timeCrew?.winPct ?? "—"}%
                 </span>
@@ -481,6 +629,7 @@ export default function PricingLearning() {
             <p className="text-xs text-muted-foreground">
               {(overview as any).winAnalytics.tip}
             </p>
+            <p className="text-xs text-muted-foreground">以下只反映歷史相關性，不能證明價格造成拒單，亦不能推斷降價會提高接受率。</p>
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
@@ -542,7 +691,7 @@ export default function PricingLearning() {
                           {money(r.avgTotal)}
                         </td>
                         <td className="py-1.5 text-muted-foreground">
-                          {r.priceRelated ? "影響定價" : "非價格"}
+                          {r.priceRelated ? "歷史價格相關（非因果）" : "其他歷史原因"}
                           {r.withBudget ? ` · 有預算 ${r.withBudget}` : ""}
                           {r.withCompetitor
                             ? ` · 有對手價 ${r.withCompetitor}`
@@ -639,6 +788,13 @@ export default function PricingLearning() {
           >
             出價建議（依歷史成交）
           </div>
+          {suggestion?.baseline && (
+            <div className="rounded p-3 text-xs space-y-1" style={{ background: "rgba(212,168,67,0.06)", border: "1px solid rgba(212,168,67,0.15)" }}>
+              <div style={{ color: "#d4a843" }}>固定基線 · 人工覆核參考（非學習可信價）</div>
+              <div>{money(suggestion.baseline.mid)}{suggestion.baseline.unitPrice == null ? "" : ` · 單價 ${money(suggestion.baseline.unitPrice)}`} · {suggestion.baseline.kind} · 規則 {suggestion.baseline.ruleVersion}</div>
+              <p className="text-muted-foreground">{suggestion.confidence === "none" ? "可比成交不足，尚無已驗證學習修正。" : "歷史修正只屬參考，仍須透過新報價結果驗證。"}成本未確認完整，並非完整毛利；未知成本不能視為零成本。</p>
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
             <div>
               <div className="text-xs text-muted-foreground mb-1.5">拍攝類型</div>
@@ -727,9 +883,11 @@ export default function PricingLearning() {
               {pricingMode === "shot_count" ? (
                 <div className="text-xs text-muted-foreground pt-6">
                   產品類以張數計價
-                  {overview?.pricePerShot
-                    ? ` · 歷史每張中位 ${money(overview.pricePerShot.p50)}`
-                    : ""}
+                  {detailLoading
+                    ? " · 正在載入所選服務…"
+                    : detail?.pricePerShot
+                      ? ` · ${SERVICE_LABELS[serviceType] ?? serviceType} 歷史每張中位 ${money(detail.pricePerShot.p50)}`
+                      : " · 所選服務暫無每張價格資料"}
                 </div>
               ) : (
                 <>
@@ -766,9 +924,9 @@ export default function PricingLearning() {
                     : ""}
                 </div>
               )}
-              {suggestion?.suggestion ? (
+              {suggestion?.showSuggestion && suggestion.confidence !== "none" && suggestion.suggestion ? (
                 <div>
-                  <div className="text-xs text-muted-foreground">建議中位</div>
+                  <div className="text-xs text-muted-foreground">可比成交參考中位</div>
                   <div className="text-2xl font-light" style={{ color: "#d4a843" }}>
                     {money(suggestion.suggestion.mid)}
                   </div>
@@ -778,7 +936,7 @@ export default function PricingLearning() {
                   </div>
                   {suggestion.winRate?.winPct != null && (
                     <div className="text-xs text-muted-foreground mt-1">
-                      勝率約 {suggestion.winRate.winPct}%
+                      歷史接受率 {suggestion.winRate.winPct}%
                       {suggestion.platformWinRate?.winPct != null
                         ? ` · 該平台 ${suggestion.platformWinRate.winPct}%`
                         : ""}
@@ -792,7 +950,7 @@ export default function PricingLearning() {
               )}
             </div>
           </div>
-          {suggestion?.packages && (
+          {suggestion?.showSuggestion && suggestion.confidence !== "none" && suggestion.packages && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
               {[
                 suggestion.packages.essential,
@@ -821,6 +979,7 @@ export default function PricingLearning() {
           {suggestion?.note && suggestion.suggestion && (
             <div className="text-xs text-muted-foreground">{suggestion.note}</div>
           )}
+          {suggestion?.ruleVersion && <p className="text-xs text-muted-foreground">規則 {suggestion.ruleVersion} · 可比報價 ID：{suggestion.sampleQuoteIds.join("、") || "無"}。歷史接受率只是相關性，不代表採用此價格就會成交。</p>}
         </div>
 
         {/* Detail for selected type */}
@@ -962,7 +1121,7 @@ export default function PricingLearning() {
                     <th className="text-right px-4 py-2 font-normal">金額</th>
                     <th className="text-left px-4 py-2 font-normal">時數</th>
                     <th className="text-left px-4 py-2 font-normal">人手</th>
-                    <th className="text-right px-4 py-2 font-normal">AI 偏差</th>
+                    <th className="text-right px-4 py-2 font-normal">歷史 AI／全單價偏差</th>
                   </tr>
                 </thead>
                 <tbody>

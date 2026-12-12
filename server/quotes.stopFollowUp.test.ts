@@ -4,7 +4,9 @@ import { quotes, quoteFollowUps } from "../drizzle/schema";
 import { eq } from "drizzle-orm";
 import { getPendingFollowUps, upsertQuoteFollowUp } from "./db";
 
-describe("Stop Follow-up Feature", () => {
+// This suite inserts and deletes records. Managed dev and production share a DB.
+// Opt in only inside a separately provisioned isolated test database.
+describe.skipIf(process.env.JD_SYS_ISOLATED_DATABASE_TEST !== "1")("Stop Follow-up Feature", () => {
   afterEach(async () => {
     const db = await getDb();
     if (db) {

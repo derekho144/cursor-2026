@@ -297,11 +297,27 @@ export function generateQuotePdfHtml(
   const asst = Number((quote as any).crewAssistants ?? 0);
   const video = Number((quote as any).crewVideographers ?? 0);
   const others = Number((quote as any).crewOthers ?? 0);
+  const lighting = Number((quote as any).crewLightingTechnicians ?? 0);
+  const lightingAsst = Number((quote as any).crewLightingAssistants ?? 0);
+  const sound = Number((quote as any).crewSoundRecordists ?? 0);
+  const soundAsst = Number((quote as any).crewSoundAssistants ?? 0);
+  const cameraAsst = Number((quote as any).crewCameraAssistants ?? 0);
+  const directors = Number((quote as any).crewDirectors ?? 0);
+  const assistantDirectors = Number((quote as any).crewAssistantDirectors ?? 0);
+  const setAsst = Number((quote as any).crewSetAssistants ?? 0);
   const crewParts: string[] = [];
   if (photogs > 0) crewParts.push(`Photographer×${photogs}`);
   if (video > 0) crewParts.push(`Video×${video}`);
   if (asst > 0) crewParts.push(`Assistant×${asst}`);
   if (others > 0) crewParts.push(`Other×${others}`);
+  if (lighting > 0) crewParts.push(`Lighting×${lighting}`);
+  if (lightingAsst > 0) crewParts.push(`Lighting Assistant×${lightingAsst}`);
+  if (sound > 0) crewParts.push(`Sound×${sound}`);
+  if (soundAsst > 0) crewParts.push(`Sound Assistant×${soundAsst}`);
+  if (cameraAsst > 0) crewParts.push(`Camera Assistant×${cameraAsst}`);
+  if (directors > 0) crewParts.push(`Director×${directors}`);
+  if (assistantDirectors > 0) crewParts.push(`Assistant Director×${assistantDirectors}`);
+  if (setAsst > 0) crewParts.push(`Set Assistant×${setAsst}`);
   const teamField = String((quote as any).team ?? "").trim();
   const teamLabel = crewParts.length > 0 ? crewParts.join(" + ") : teamField;
   const serviceDetailLines = [

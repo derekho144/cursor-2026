@@ -116,7 +116,24 @@ export function serveStatic(app: Express) {
     );
   }
 
-  app.use(express.static(distPath));
+  // Hashed Vite assets under /assets/ are content-addressed — cache aggressively.
+  // index.html must stay no-cache so clients pick up new asset hashes after deploy.
+  app.use(
+    express.static(distPath, {
+      setHeaders(res, filePath) {
+        const base = path.basename(filePath);
+        if (base === "index.html" || base.endsWith(".html")) {
+          res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+          return;
+        }
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          return;
+        }
+        res.setHeader("Cache-Control", "public, max-age=86400");
+      },
+    })
+  );
 
   // fall through to index.html if the file doesn't exist
   // But first check if this is a crawler requesting a delivery page
@@ -138,6 +155,7 @@ export function serveStatic(app: Express) {
         return res.status(200).set({ "Content-Type": "text/html" }).end(ogHtml);
       }
     }
+    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     res.sendFile(path.resolve(distPath, "index.html"));
   });
 }

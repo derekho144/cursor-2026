@@ -17,6 +17,7 @@ import {
   suggestedItemsIncludeArwRaw,
   syncInquiryPricingFromItems,
 } from "../shared/arwRawDeliveryPricing";
+import { PRICING_RULE_VERSION } from "../shared/pricingEngine";
 import {
   extractCrewHighConfidence,
   extractHoursFromText,
@@ -298,6 +299,10 @@ export function refineInquiryParseWithExtractors(input: {
   const serviceType = String(parsed.serviceType ?? "other").trim() || "other";
   const mode = quotePricingMode(serviceType);
 
+  if (["corporate_event", "party_family_event", "product", "food_beverage", "jewelry", "interior", "portrait"].includes(serviceType) && /\b(?:video(?:graphy)?|filming|workshop|training)\b|錄影|影片|短片|攝錄|工作坊|課程/i.test(text)) {
+    parsed.pricingScopeConflict = true;
+    pushUnique(assumptions, "原需求包含影片／工作坊等多範圍，不能按單一攝影基价自动計價，需人手覆核。 ".trim());
+  }
   const extractedHours = extractHoursFromText(text);
   const extractedShots = extractShotCountFromText(text);
   const durationFromText = extractDurationPackageFromText(text);
@@ -387,6 +392,8 @@ export function refineInquiryParseWithExtractors(input: {
   });
   if (resolvedCrew.crewPhotographers != null) {
     parsed.crewPhotographers = resolvedCrew.crewPhotographers;
+  } else {
+    parsed.crewPhotographers = 0;
   }
   if (resolvedCrew.crewVideographers != null) {
     parsed.crewVideographers = resolvedCrew.crewVideographers;
@@ -412,9 +419,14 @@ export function refineInquiryParseWithExtractors(input: {
   const arwText = [
     input.subject ?? "",
     input.body ?? "",
-    String(parsed.notes ?? ""),
-    ...assumptions,
   ].join("\n");
+  if (Array.isArray(parsed.suggestedItems)) {
+    parsed.suggestedItems = parsed.suggestedItems.map((item: Record<string, any>) => {
+      if (!suggestedItemsIncludeArwRaw([item])) return item;
+      if (Number(item.quantity) === 0 || Number(item.unitPrice) === 0 || item.waived === true || (item.amount != null && Number(item.amount) === 0)) return item;
+      return { ...item, quantity: 1, unitPrice: ARW_RAW_DELIVERY_UNIT_PRICE, amount: ARW_RAW_DELIVERY_UNIT_PRICE };
+    });
+  }
   if (
     hasArwRawDeliverySignal(arwText) &&
     !suggestedItemsIncludeArwRaw(parsed.suggestedItems)
@@ -425,9 +437,14 @@ export function refineInquiryParseWithExtractors(input: {
       assumptions,
       `客人要求交付 RAW/ARW 原檔（額外收費 HKD ${ARW_RAW_DELIVERY_UNIT_PRICE}）`
     );
-    syncInquiryPricingFromItems(parsed);
   }
 
+  // Refine never applies a historical factor: it sums the exact current rows.
+  // Immutable baseline metadata is intentionally untouched on reuse.
+  syncInquiryPricingFromItems(parsed);
+  if (parsed.pricingRuleVersion && parsed.pricingRuleVersion !== PRICING_RULE_VERSION) {
+    pushUnique(assumptions, "原估價使用舊版本基價規則，保留原始記錄，需人手覆核。 ".trim());
+  }
   parsed.quantitySource = quantitySource;
   parsed.assumptions = assumptions;
   parsed.missingFields = missingFields;

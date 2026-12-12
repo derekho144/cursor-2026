@@ -10,7 +10,7 @@ import { useParams } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useEffect, useRef } from "react";
 import { Loader2 } from "lucide-react";
-import { SERVICE_LABELS } from "@/lib/serviceLabels";
+import { getServiceLabelBilingual } from "@/lib/serviceLabels";
 import { LOGO_BASE64_URL } from "@/lib/logoBase64";
 import { sanitizeQuoteNotesForClientPdf } from "@shared/inquiryDraftReadiness";
 import { QUOTE_PRINT_DESIGN } from "@shared/quotePrintDesign";
@@ -325,7 +325,7 @@ export default function QuotePrintPage() {
           </div>
           <div style={S.serviceCol}>
             <div style={S.sectionLabel}>SERVICE DETAILS</div>
-            <div style={S.serviceType}>{SERVICE_LABELS[quote.serviceType] ?? quote.serviceType}</div>
+            <div style={S.serviceType}>{getServiceLabelBilingual(quote.serviceType)}</div>
             {quote.shootingDate && <div style={S.clientDetail}>Date: {formatQuoteDateRange(quote.shootingDate, (quote as any).shootingEndDate)}</div>}
             {quote.shootingLocation && <div style={S.clientDetail}>Location: {quote.shootingLocation}</div>}
             {(quote as any).shotCount != null && Number((quote as any).shotCount) > 0 && (
@@ -339,11 +339,27 @@ export default function QuotePrintPage() {
               const asst = Number((quote as any).crewAssistants ?? 0);
               const video = Number((quote as any).crewVideographers ?? 0);
               const others = Number((quote as any).crewOthers ?? 0);
+              const lighting = Number((quote as any).crewLightingTechnicians ?? 0);
+              const lightingAsst = Number((quote as any).crewLightingAssistants ?? 0);
+              const sound = Number((quote as any).crewSoundRecordists ?? 0);
+              const soundAsst = Number((quote as any).crewSoundAssistants ?? 0);
+              const cameraAsst = Number((quote as any).crewCameraAssistants ?? 0);
+              const directors = Number((quote as any).crewDirectors ?? 0);
+              const assistantDirectors = Number((quote as any).crewAssistantDirectors ?? 0);
+              const setAsst = Number((quote as any).crewSetAssistants ?? 0);
               const parts: string[] = [];
               if (photogs > 0) parts.push(`Photographer×${photogs}`);
               if (video > 0) parts.push(`Video×${video}`);
               if (asst > 0) parts.push(`Assistant×${asst}`);
               if (others > 0) parts.push(`Other×${others}`);
+              if (lighting > 0) parts.push(`Lighting×${lighting}`);
+              if (lightingAsst > 0) parts.push(`Lighting Assistant×${lightingAsst}`);
+              if (sound > 0) parts.push(`Sound×${sound}`);
+              if (soundAsst > 0) parts.push(`Sound Assistant×${soundAsst}`);
+              if (cameraAsst > 0) parts.push(`Camera Assistant×${cameraAsst}`);
+              if (directors > 0) parts.push(`Director×${directors}`);
+              if (assistantDirectors > 0) parts.push(`Assistant Director×${assistantDirectors}`);
+              if (setAsst > 0) parts.push(`Set Assistant×${setAsst}`);
               const team = (quote as any).team?.trim?.() || "";
               const label = parts.length > 0 ? parts.join(" + ") : team;
               return label ? <div style={S.clientDetail}>Team: {label}</div> : null;

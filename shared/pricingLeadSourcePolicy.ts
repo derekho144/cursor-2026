@@ -81,6 +81,8 @@ export function resolvePlatformSuggestRows<
   matchedAccepted: T[];
   leadSource: string | null | undefined;
   minSamples?: number;
+  /** Apply the same retained-row policy before the platform minimum gate. */
+  retainRows?: (rows: T[]) => T[];
 }): {
   rows: T[];
   scope: PlatformSuggestScope;
@@ -93,7 +95,8 @@ export function resolvePlatformSuggestRows<
   const min = input.minSamples ?? PLATFORM_SUGGEST_MIN_SAMPLES;
   const leadSource = normalizeLeadSourceKey(input.leadSource);
   const tier = leadBudgetTier(leadSource);
-  const matched = input.matchedAccepted;
+  const retain = input.retainRows ?? ((rows: T[]) => rows);
+  const matched = retain(input.matchedAccepted);
 
   if (!leadSource) {
     return {
@@ -112,7 +115,7 @@ export function resolvePlatformSuggestRows<
     };
   }
 
-  const exact = matched.filter((r) => r.leadSource === leadSource);
+  const exact = retain(matched.filter((r) => normalizeLeadSourceKey(r.leadSource) === leadSource));
   if (exact.length >= min) {
     return {
       rows: exact,
@@ -131,9 +134,9 @@ export function resolvePlatformSuggestRows<
   }
 
   if (tier !== "neutral") {
-    const tierRows = matched.filter((r) =>
+    const tierRows = retain(matched.filter((r) =>
       sameLeadBudgetTier(r.leadSource, leadSource)
-    );
+    ));
     if (tierRows.length >= min) {
       return {
         rows: tierRows,

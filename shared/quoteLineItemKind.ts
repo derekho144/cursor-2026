@@ -58,7 +58,9 @@ export type QuoteLineAmountInput = {
   category?: QuoteLineItemCategory | string | null;
 };
 
-function lineAmount(item: QuoteLineAmountInput): number {
+export function lineAmount(item: QuoteLineAmountInput): number {
+  // Unselected optional lines never represent paid scope, even with stale amount.
+  if (item.quantity != null && Number(item.quantity) <= 0) return 0;
   if (item.amount != null && item.amount !== "") {
     const a = Number(item.amount);
     if (Number.isFinite(a)) return a;
@@ -178,7 +180,7 @@ export function splitQuoteLineItemMoney(
   let itemsTotal = 0;
 
   for (const item of list) {
-    const amount = lineAmount(item);
+    const amount = Math.max(0, lineAmount(item));
     itemsTotal += amount;
     const kind = resolveQuoteLineItemKind(item);
     switch (kind) {
@@ -203,7 +205,10 @@ export function splitQuoteLineItemMoney(
     }
   }
 
-  const hasPhotographerCrewLines = photographerCrewSubtotal > 0;
+  const hasPhotographerCrewLines = list.some(
+    (item) => resolveQuoteLineItemKind(item) === "photographer_crew" &&
+      (item.quantity == null || Number(item.quantity) > 0)
+  );
   const learningTotal = hasPhotographerCrewLines
     ? photographerCrewSubtotal
     : itemsTotal;
@@ -244,12 +249,15 @@ export function resolveLearningTotal(input: {
       ? Number(input.quoteTotal)
       : split.itemsTotal;
   const quoteTotal = Math.round(quoteTotalRaw * 100) / 100;
+  // Quote total is the accepted net amount. Allocate quote-level discount to
+  // all paid lines proportionally; explicit amount=0 must stay waived.
+  const netFactor = split.itemsTotal > 0
+    ? Math.max(0, quoteTotal / split.itemsTotal)
+    : 0;
   const learningTotal =
-    split.hasPhotographerCrewLines && split.photographerCrewSubtotal > 0
-      ? split.photographerCrewSubtotal
-      : quoteTotal > 0
-        ? quoteTotal
-        : split.itemsTotal;
+    split.hasPhotographerCrewLines
+      ? split.photographerCrewSubtotal * netFactor
+      : quoteTotal;
   return {
     learningTotal: Math.round(learningTotal * 100) / 100,
     quoteTotal,

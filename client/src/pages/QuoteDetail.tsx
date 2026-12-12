@@ -15,7 +15,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
-import { SERVICE_LABELS } from "@/lib/serviceLabels";
+import { getServiceLabelBilingual } from "@/lib/serviceLabels";
 import { QUOTE_REJECT_REASONS } from "@shared/quoteRejectReasons";
 import { durationPackageLabel, resolveDurationPackage } from "@shared/quoteDurationPackage";
 import { leadSourceLabel } from "@shared/leadChannels";
@@ -651,7 +651,7 @@ export default function QuoteDetail() {
                   className="inline-block px-2 py-0.5 text-xs mb-2"
                   style={{ background: "rgba(212,168,67,0.15)", color: "#d4a843", letterSpacing: "0.1em" }}
                 >
-                  {SERVICE_LABELS[quote.serviceType] ?? quote.serviceType}
+                  {getServiceLabelBilingual(quote.serviceType)}
                 </span>
               </div>
               {quote.shootingDate && !(["graphic_design","web_development","menu_design"].includes(quote.serviceType)) && <div className="text-sm text-muted-foreground">拍攝日期：{formatQuoteDateRange(quote.shootingDate, (quote as any).shootingEndDate)}</div>}
@@ -678,11 +678,27 @@ export default function QuoteDetail() {
                         const asst = Number((quote as any).crewAssistants ?? 0);
                         const video = Number((quote as any).crewVideographers ?? 0);
                         const others = Number((quote as any).crewOthers ?? 0);
+              const lighting = Number((quote as any).crewLightingTechnicians ?? 0);
+              const lightingAsst = Number((quote as any).crewLightingAssistants ?? 0);
+              const sound = Number((quote as any).crewSoundRecordists ?? 0);
+              const soundAsst = Number((quote as any).crewSoundAssistants ?? 0);
+              const cameraAsst = Number((quote as any).crewCameraAssistants ?? 0);
+              const directors = Number((quote as any).crewDirectors ?? 0);
+              const assistantDirectors = Number((quote as any).crewAssistantDirectors ?? 0);
+              const setAsst = Number((quote as any).crewSetAssistants ?? 0);
                         const parts: string[] = [];
                         if (photogs > 0) parts.push(`攝影師×${photogs}`);
                         if (video > 0) parts.push(`錄影×${video}`);
                         if (asst > 0) parts.push(`助理×${asst}`);
                         if (others > 0) parts.push(`其他×${others}`);
+                        if (lighting > 0) parts.push(`燈光師×${lighting}`);
+                        if (lightingAsst > 0) parts.push(`燈光助理×${lightingAsst}`);
+                        if (sound > 0) parts.push(`收音師×${sound}`);
+                        if (soundAsst > 0) parts.push(`收音助理×${soundAsst}`);
+                        if (cameraAsst > 0) parts.push(`攝錄助理×${cameraAsst}`);
+                        if (directors > 0) parts.push(`導演×${directors}`);
+                        if (assistantDirectors > 0) parts.push(`輔導演×${assistantDirectors}`);
+                        if (setAsst > 0) parts.push(`場務助理×${setAsst}`);
                         const teamText = (quote as any).team?.trim?.() || "";
                         const label = parts.length > 0 ? parts.join(" + ") : teamText || "未填";
                         return (

@@ -2,7 +2,18 @@ import { isValidQuoteDateRange } from "@shared/quoteDate";
 import DashboardLayout from "@/components/DashboardLayout";
 import { trpc } from "@/lib/trpc";
 import { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import { keepPreviousData } from "@tanstack/react-query";
+import type { inferRouterInputs } from "@trpc/server";
+import type { AppRouter } from "../../../server/routers";
+import {
+  applySafeItemPriceSuggestions,
+  canApplyItemPriceSuggestion,
+  isFixedItemSuggestion,
+  isLearnedSuggestionAllowed,
+  isPricingSuggestionCurrent,
+  matchSuggestionRow,
+  pricingSuggestionFingerprint,
+  type PricingSuggestionScope,
+} from "@shared/quoteSuggestionSafety";
 import { useLocation, useParams } from "wouter";
 import { toast } from "sonner";
 import { Plus, Trash2, ArrowLeft, Save, Loader2, Search, UserPlus, X, Check, GripVertical, Phone } from "lucide-react";
@@ -26,6 +37,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { getServiceLabelBilingual } from "@/lib/serviceLabels";
 import {
   DESIGN_SERVICE_TYPES,
   quotePricingMode,
@@ -42,7 +54,7 @@ import {
 } from "@shared/quoteItemHours";
 import {
   DURATION_PACKAGE_OPTIONS,
-  inferDurationPackageFromHours,
+  getDurationPackageWarning,
   type DurationPackage,
 } from "@shared/quoteDurationPackage";
 import {
@@ -77,24 +89,24 @@ import {
 } from "@shared/quoteTemplates";
 
 const SERVICE_OPTIONS = [
-  { value: "corporate_event", label: "企業活動攝影" },
-  { value: "party_family_event", label: "派對／家庭活動 Party / Family Event" },
-  { value: "product", label: "產品攝影" },
-  { value: "food_beverage", label: "食物攝影" },
-  { value: "jewelry", label: "珠寶攝影" },
-  { value: "artwork", label: "藝術品攝影" },
-  { value: "interior", label: "建築/室內攝影" },
-  { value: "video_production", label: "影片製作" },
-  { value: "graphic_design", label: "平面設計" },
-  { value: "ad_video", label: "廣告影片" },
-  { value: "web_development", label: "網頁製作" },
-  { value: "ai_photography", label: "AI攝影" },
-  { value: "menu_design", label: "餐牌設計" },
-  { value: "portrait", label: "人像拍攝" },
-  { value: "360_photography", label: "360 拍攝" },
-  { value: "drone", label: "航拍拍攝" },
-  { value: "kol_mi", label: "KOL/MI 推廣" },
-  { value: "other", label: "其他服務" },
+  { value: "corporate_event", label: getServiceLabelBilingual("corporate_event") },
+  { value: "party_family_event", label: getServiceLabelBilingual("party_family_event") },
+  { value: "product", label: getServiceLabelBilingual("product") },
+  { value: "food_beverage", label: getServiceLabelBilingual("food_beverage") },
+  { value: "jewelry", label: getServiceLabelBilingual("jewelry") },
+  { value: "artwork", label: getServiceLabelBilingual("artwork") },
+  { value: "interior", label: getServiceLabelBilingual("interior") },
+  { value: "video_production", label: getServiceLabelBilingual("video_production") },
+  { value: "graphic_design", label: getServiceLabelBilingual("graphic_design") },
+  { value: "ad_video", label: getServiceLabelBilingual("ad_video") },
+  { value: "web_development", label: getServiceLabelBilingual("web_development") },
+  { value: "ai_photography", label: getServiceLabelBilingual("ai_photography") },
+  { value: "menu_design", label: getServiceLabelBilingual("menu_design") },
+  { value: "portrait", label: getServiceLabelBilingual("portrait") },
+  { value: "360_photography", label: getServiceLabelBilingual("360_photography") },
+  { value: "drone", label: getServiceLabelBilingual("drone") },
+  { value: "kol_mi", label: getServiceLabelBilingual("kol_mi") },
+  { value: "other", label: getServiceLabelBilingual("other") },
 ];
 
 /** Must match SelectItem values below — unknown DB values would crash Radix Select. */
@@ -164,6 +176,14 @@ type FormData = {
   crewAssistants: number;
   crewVideographers: number;
   crewOthers: number;
+  crewLightingTechnicians: number;
+  crewLightingAssistants: number;
+  crewSoundRecordists: number;
+  crewSoundAssistants: number;
+  crewCameraAssistants: number;
+  crewDirectors: number;
+  crewAssistantDirectors: number;
+  crewSetAssistants: number;
   deliveryMethod: string;
   leadSource: string;
   /** Google Ads / WA track attribution (persisted on quote) */
@@ -212,6 +232,14 @@ const emptyForm: FormData = {
   crewAssistants: 0,
   crewVideographers: 0,
   crewOthers: 0,
+  crewLightingTechnicians: 0,
+  crewLightingAssistants: 0,
+  crewSoundRecordists: 0,
+  crewSoundAssistants: 0,
+  crewCameraAssistants: 0,
+  crewDirectors: 0,
+  crewAssistantDirectors: 0,
+  crewSetAssistants: 0,
   deliveryMethod: "",
   leadSource: "",
   gclid: "",
@@ -280,6 +308,7 @@ function formDataFromExistingQuote(existingQuote: any): FormData {
     quantity: Number(item.quantity),
     unitPrice: Number(item.unitPrice),
     amount: Number(item.amount),
+    isIncluded: !!item.isIncluded,
     category: isQuoteLineItemCategory(item.category)
       ? (item.category as QuoteLineItemCategory)
       : ("" as const),
@@ -332,6 +361,14 @@ function formDataFromExistingQuote(existingQuote: any): FormData {
     crewAssistants: Number(existingQuote.crewAssistants ?? 0),
     crewVideographers: Number(existingQuote.crewVideographers ?? 0),
     crewOthers: Number(existingQuote.crewOthers ?? 0),
+    crewLightingTechnicians: Number(existingQuote.crewLightingTechnicians ?? 0),
+    crewLightingAssistants: Number(existingQuote.crewLightingAssistants ?? 0),
+    crewSoundRecordists: Number(existingQuote.crewSoundRecordists ?? 0),
+    crewSoundAssistants: Number(existingQuote.crewSoundAssistants ?? 0),
+    crewCameraAssistants: Number(existingQuote.crewCameraAssistants ?? 0),
+    crewDirectors: Number(existingQuote.crewDirectors ?? 0),
+    crewAssistantDirectors: Number(existingQuote.crewAssistantDirectors ?? 0),
+    crewSetAssistants: Number(existingQuote.crewSetAssistants ?? 0),
     deliveryMethod: existingQuote.deliveryMethod ?? "",
     leadSource: normalizeLeadSource(existingQuote.leadSource),
     gclid: strOrEmpty(existingQuote.gclid),
@@ -417,6 +454,14 @@ function normalizeFormData(raw: Partial<FormData> | null | undefined): FormData 
     crewAssistants: Number(raw.crewAssistants) || 0,
     crewVideographers: Number(raw.crewVideographers) || 0,
     crewOthers: Number(raw.crewOthers) || 0,
+    crewLightingTechnicians: Number(raw.crewLightingTechnicians) || 0,
+    crewLightingAssistants: Number(raw.crewLightingAssistants) || 0,
+    crewSoundRecordists: Number(raw.crewSoundRecordists) || 0,
+    crewSoundAssistants: Number(raw.crewSoundAssistants) || 0,
+    crewCameraAssistants: Number(raw.crewCameraAssistants) || 0,
+    crewDirectors: Number(raw.crewDirectors) || 0,
+    crewAssistantDirectors: Number(raw.crewAssistantDirectors) || 0,
+    crewSetAssistants: Number(raw.crewSetAssistants) || 0,
     depositMode: raw.depositMode === "fixed" ? "fixed" : "percent",
     items: items.length > 0 ? items : base.items,
   };
@@ -427,12 +472,28 @@ function buildTeamLabel(crew: {
   crewAssistants: number;
   crewVideographers: number;
   crewOthers: number;
+  crewLightingTechnicians: number;
+  crewLightingAssistants: number;
+  crewSoundRecordists: number;
+  crewSoundAssistants: number;
+  crewCameraAssistants: number;
+  crewDirectors: number;
+  crewAssistantDirectors: number;
+  crewSetAssistants: number;
 }): string {
   const parts: string[] = [];
   if (crew.crewPhotographers > 0) parts.push(`攝影師×${crew.crewPhotographers}`);
   if (crew.crewVideographers > 0) parts.push(`錄影×${crew.crewVideographers}`);
   if (crew.crewAssistants > 0) parts.push(`助理×${crew.crewAssistants}`);
   if (crew.crewOthers > 0) parts.push(`其他×${crew.crewOthers}`);
+  if (crew.crewLightingTechnicians > 0) parts.push(`燈光師×${crew.crewLightingTechnicians}`);
+  if (crew.crewLightingAssistants > 0) parts.push(`燈光助理×${crew.crewLightingAssistants}`);
+  if (crew.crewSoundRecordists > 0) parts.push(`收音師×${crew.crewSoundRecordists}`);
+  if (crew.crewSoundAssistants > 0) parts.push(`收音助理×${crew.crewSoundAssistants}`);
+  if (crew.crewCameraAssistants > 0) parts.push(`攝錄助理×${crew.crewCameraAssistants}`);
+  if (crew.crewDirectors > 0) parts.push(`導演×${crew.crewDirectors}`);
+  if (crew.crewAssistantDirectors > 0) parts.push(`輔導演×${crew.crewAssistantDirectors}`);
+  if (crew.crewSetAssistants > 0) parts.push(`場務助理×${crew.crewSetAssistants}`);
   return parts.join(" + ");
 }
 
@@ -441,12 +502,28 @@ function crewHeadcount(crew: {
   crewAssistants: number;
   crewVideographers: number;
   crewOthers: number;
+  crewLightingTechnicians: number;
+  crewLightingAssistants: number;
+  crewSoundRecordists: number;
+  crewSoundAssistants: number;
+  crewCameraAssistants: number;
+  crewDirectors: number;
+  crewAssistantDirectors: number;
+  crewSetAssistants: number;
 }): number {
   return (
     (crew.crewPhotographers || 0) +
     (crew.crewAssistants || 0) +
     (crew.crewVideographers || 0) +
-    (crew.crewOthers || 0)
+    (crew.crewOthers || 0) +
+    (crew.crewLightingTechnicians || 0) +
+    (crew.crewLightingAssistants || 0) +
+    (crew.crewSoundRecordists || 0) +
+    (crew.crewSoundAssistants || 0) +
+    (crew.crewCameraAssistants || 0) +
+    (crew.crewDirectors || 0) +
+    (crew.crewAssistantDirectors || 0) +
+    (crew.crewSetAssistants || 0)
   );
 }
 
@@ -477,6 +554,14 @@ function crewFromTemplateItems(
   crewAssistants: number;
   crewVideographers: number;
   crewOthers: number;
+  crewLightingTechnicians: number;
+  crewLightingAssistants: number;
+  crewSoundRecordists: number;
+  crewSoundAssistants: number;
+  crewCameraAssistants: number;
+  crewDirectors: number;
+  crewAssistantDirectors: number;
+  crewSetAssistants: number;
 } {
   let pax = 0;
   for (const it of items) {
@@ -490,6 +575,14 @@ function crewFromTemplateItems(
       crewAssistants: 0,
       crewVideographers: pax,
       crewOthers: 0,
+      crewLightingTechnicians: 0,
+      crewLightingAssistants: 0,
+      crewSoundRecordists: 0,
+      crewSoundAssistants: 0,
+      crewCameraAssistants: 0,
+      crewDirectors: 0,
+      crewAssistantDirectors: 0,
+      crewSetAssistants: 0,
     };
   }
   // 攝影加錄影：固定 1 攝影師 + 1 錄影
@@ -499,6 +592,14 @@ function crewFromTemplateItems(
       crewAssistants: 0,
       crewVideographers: 1,
       crewOthers: 0,
+      crewLightingTechnicians: 0,
+      crewLightingAssistants: 0,
+      crewSoundRecordists: 0,
+      crewSoundAssistants: 0,
+      crewCameraAssistants: 0,
+      crewDirectors: 0,
+      crewAssistantDirectors: 0,
+      crewSetAssistants: 0,
     };
   }
   return {
@@ -506,6 +607,14 @@ function crewFromTemplateItems(
     crewAssistants: 0,
     crewVideographers: 0,
     crewOthers: 0,
+    crewLightingTechnicians: 0,
+    crewLightingAssistants: 0,
+    crewSoundRecordists: 0,
+    crewSoundAssistants: 0,
+    crewCameraAssistants: 0,
+    crewDirectors: 0,
+    crewAssistantDirectors: 0,
+    crewSetAssistants: 0,
   };
 }
 
@@ -830,23 +939,20 @@ export default function QuoteForm() {
 
   const pricingMode = quotePricingMode(form.serviceType);
   const suggestHours = form.shootHours.trim() ? Number(form.shootHours) : null;
-  const suggestCrew =
-    form.crewPhotographers +
-    form.crewAssistants +
-    form.crewVideographers +
-    form.crewOthers;
-  const suggestShots = form.shotCount.trim() ? Number(form.shotCount) : null;
+  const durationPackageWarning =
+    pricingMode === "time_crew"
+      ? getDurationPackageWarning(form.durationPackage, suggestHours)
+      : null;
   // Debounce line-item payload so typing descriptions does not refetch / resize
   // the pricing panel on every keystroke (that was jumping the quote-items scroll).
   const suggestItemsLive = useMemo(
     () =>
-      form.items
-        .filter((it) => it.description.trim())
-        .map((it) => ({
-          description: it.description,
-          quantity: Number(it.quantity) || 0,
-          category: it.category || null,
-        })),
+      form.items.map((it) => ({
+        id: it.id,
+        description: it.description,
+        quantity: Number(it.quantity) || 0,
+        category: it.category || null,
+      })),
     [form.items]
   );
   const [suggestItemsDebounced, setSuggestItemsDebounced] = useState(suggestItemsLive);
@@ -854,36 +960,82 @@ export default function QuoteForm() {
     const t = window.setTimeout(() => setSuggestItemsDebounced(suggestItemsLive), 900);
     return () => window.clearTimeout(t);
   }, [suggestItemsLive]);
-  const { data: priceSuggest } = trpc.pricingLearning.suggest.useQuery(
+  const buildSuggestionScope = (value: FormData): PricingSuggestionScope => {
+    const hours = value.shootHours.trim() ? Number(value.shootHours) : null;
+    const shots = value.shotCount.trim() ? Number(value.shotCount) : null;
+    const crew = crewHeadcount(value);
+    return {
+      serviceType: value.serviceType,
+      hours: hours != null && Number.isFinite(hours) ? hours : null,
+      crewSize: crew > 0 ? crew : null,
+      shotCount: shots != null && Number.isFinite(shots) ? shots : null,
+      durationPackage: value.durationPackage || null,
+      leadSource: value.leadSource || null,
+      excludeQuoteId: isEdit ? quoteId : undefined,
+      items: value.items.map((item) => ({
+        id: item.id,
+        description: item.description,
+        quantity: Number(item.quantity) || 0,
+        category: item.category || null,
+      })),
+    };
+  };
+  const liveSuggestionScope = buildSuggestionScope(form);
+  const requestSuggestionScope = { ...liveSuggestionScope, items: suggestItemsDebounced };
+  const currentSuggestionFingerprint = pricingSuggestionFingerprint(liveSuggestionScope);
+  const requestSuggestionFingerprint = pricingSuggestionFingerprint(requestSuggestionScope);
+  type SuggestInput = inferRouterInputs<AppRouter>["pricingLearning"]["suggest"];
+  const suggestionQuery = trpc.pricingLearning.suggest.useQuery(
     {
-      serviceType: form.serviceType as any,
-      hours:
-        suggestHours != null && Number.isFinite(suggestHours)
-          ? suggestHours
-          : null,
-      crewSize: suggestCrew > 0 ? suggestCrew : null,
-      shotCount:
-        suggestShots != null && Number.isFinite(suggestShots)
-          ? suggestShots
-          : null,
+      ...requestSuggestionScope,
+      serviceType: form.serviceType as SuggestInput["serviceType"],
       durationPackage: form.durationPackage || null,
-      leadSource: form.leadSource || null,
-      items: suggestItemsDebounced,
+      items: suggestItemsDebounced.map(({ id: _id, ...item }) => item),
     },
     {
       enabled: !!form.serviceType && isPricingLearningServiceType(form.serviceType),
       refetchOnWindowFocus: false,
-      placeholderData: keepPreviousData,
+      // Never stamp keepPreviousData from another scope as a current response.
+      select: (data) => ({ data, fingerprint: requestSuggestionFingerprint }),
     }
   );
+  const suggestionIsCurrent = isPricingSuggestionCurrent({
+    currentFingerprint: currentSuggestionFingerprint,
+    requestFingerprint: requestSuggestionFingerprint,
+    responseFingerprint: suggestionQuery.data?.fingerprint,
+    isFetching: suggestionQuery.isFetching,
+    isPlaceholderData: suggestionQuery.isPlaceholderData,
+  });
+  const priceSuggest = suggestionIsCurrent ? suggestionQuery.data?.data : undefined;
+  const learnedSuggestionAllowed = isLearnedSuggestionAllowed(priceSuggest);
+  const usableItemSuggestions = (priceSuggest?.itemSuggestions ?? [])
+    .filter((suggestion) => Number.isFinite(suggestion.suggestedUnitPrice) &&
+      (learnedSuggestionAllowed || isFixedItemSuggestion(suggestion)))
+    .flatMap((suggestion) => {
+      const index = matchSuggestionRow(form.items, suggestItemsDebounced, suggestion);
+      return index == null || !canApplyItemPriceSuggestion(form.items[index])
+        ? []
+        : [{ suggestion, rowId: form.items[index].id }];
+    });
 
-  const usableItemSuggestions = useMemo(
-    () =>
-      (priceSuggest?.itemSuggestions ?? []).filter(
-        (s) => s.suggestedUnitPrice != null && Number.isFinite(s.suggestedUnitPrice)
-      ),
-    [priceSuggest?.itemSuggestions]
-  );
+  const applyItemSuggestions = (rowId?: string) => {
+    if (!suggestionIsCurrent || suggestionQuery.isFetching) return;
+    setForm((prev) => {
+      if (pricingSuggestionFingerprint(buildSuggestionScope(prev)) !== requestSuggestionFingerprint) return prev;
+      return {
+        ...prev,
+        items: applySafeItemPriceSuggestions({
+          items: prev.items,
+          requestedItems: suggestItemsDebounced,
+          suggestions: priceSuggest?.itemSuggestions ?? [],
+          scopeIsCurrent: suggestionIsCurrent && !suggestionQuery.isFetching,
+          learnedAllowed: learnedSuggestionAllowed,
+          rowId,
+        }),
+      };
+    });
+    toast.success("已套用可用參考價；零價、豁免及未選項目保持不變，請覆核成本");
+  };
 
   // Phone auto-lookup state
   const [phoneQuery, setPhoneQuery] = useState("");
@@ -1298,6 +1450,9 @@ export default function QuoteForm() {
     onSuccess: (data) => {
       clearDraft(); // Clear draft after successful save
       toast.success("報價單已建立");
+      if (data.pricingPredictionWarning) {
+        toast.warning(`報價單已保存，但預測快照未保存：${data.pricingPredictionWarning}。請勿重複建立報價。`);
+      }
       utils.quotes.list.invalidate();
       setLocation(`/quotes/${data.id}`);
     },
@@ -1427,6 +1582,14 @@ export default function QuoteForm() {
             crewAssistants: prev.crewAssistants,
             crewVideographers: prev.crewVideographers,
             crewOthers: prev.crewOthers,
+            crewLightingTechnicians: prev.crewLightingTechnicians,
+            crewLightingAssistants: prev.crewLightingAssistants,
+            crewSoundRecordists: prev.crewSoundRecordists,
+            crewSoundAssistants: prev.crewSoundAssistants,
+            crewCameraAssistants: prev.crewCameraAssistants,
+            crewDirectors: prev.crewDirectors,
+            crewAssistantDirectors: prev.crewAssistantDirectors,
+            crewSetAssistants: prev.crewSetAssistants,
           };
       const auto = buildTeamLabel(crew);
 
@@ -1498,6 +1661,14 @@ export default function QuoteForm() {
       crewAssistants: Math.max(0, Math.floor(form.crewAssistants) || 0),
       crewVideographers: Math.max(0, Math.floor(form.crewVideographers) || 0),
       crewOthers: Math.max(0, Math.floor(form.crewOthers) || 0),
+      crewLightingTechnicians: Math.max(0, Math.floor(form.crewLightingTechnicians) || 0),
+      crewLightingAssistants: Math.max(0, Math.floor(form.crewLightingAssistants) || 0),
+      crewSoundRecordists: Math.max(0, Math.floor(form.crewSoundRecordists) || 0),
+      crewSoundAssistants: Math.max(0, Math.floor(form.crewSoundAssistants) || 0),
+      crewCameraAssistants: Math.max(0, Math.floor(form.crewCameraAssistants) || 0),
+      crewDirectors: Math.max(0, Math.floor(form.crewDirectors) || 0),
+      crewAssistantDirectors: Math.max(0, Math.floor(form.crewAssistantDirectors) || 0),
+      crewSetAssistants: Math.max(0, Math.floor(form.crewSetAssistants) || 0),
     };
 
     // If structured crew empty, try read from Team XP line / team text
@@ -1507,6 +1678,10 @@ export default function QuoteForm() {
     }
 
     if (pricingMode === "time_crew") {
+      if (!form.durationPackage) {
+        toast.error("請選擇時長套餐（按小時／半日／全日／多日）");
+        return;
+      }
       if (shootHours == null) {
         toast.error("請填寫拍攝時數（服務資料）");
         return;
@@ -1514,6 +1689,9 @@ export default function QuoteForm() {
       if (crewHeadcount(crew) <= 0) {
         toast.error("請填寫人手人數（至少一位攝影師／錄影／助理）");
         return;
+      }
+      if (durationPackageWarning) {
+        toast.warning(durationPackageWarning);
       }
     } else if (pricingMode === "shot_count") {
       if (shotCount == null) {
@@ -2006,19 +2184,7 @@ export default function QuoteForm() {
                   value={form.shootHours ?? ""}
                   onChange={(e) => {
                     const v = e.target.value;
-                    setForm((p) => {
-                      const n = v.trim() ? Number(v) : null;
-                      const inferred =
-                        n != null && Number.isFinite(n)
-                          ? inferDurationPackageFromHours(n)
-                          : "unknown";
-                      const nextPkg =
-                        !p.durationPackage &&
-                        inferred !== "unknown"
-                          ? (inferred as FormData["durationPackage"])
-                          : p.durationPackage;
-                      return { ...p, shootHours: v, durationPackage: nextPkg };
-                    });
+                    setForm((p) => ({ ...p, shootHours: v }));
                   }}
                   placeholder="例如 4"
                   style={{
@@ -2031,7 +2197,7 @@ export default function QuoteForm() {
               </FormField>
             )}
             {quotePricingMode(form.serviceType) === "time_crew" && (
-              <FormField label="時長套餐">
+              <FormField label={<span>時長套餐 <span style={{ color: "#ef4444", fontWeight: "bold" }}>*</span></span>}>
                 <Select
                   value={form.durationPackage || undefined}
                   onValueChange={(v) =>
@@ -2053,8 +2219,13 @@ export default function QuoteForm() {
                   </SelectContent>
                 </Select>
                 <div className="text-[11px] text-muted-foreground mt-1">
-                  半日／全日／多日成功率較低；用套餐標記方便學習勝率
+                  按小時：輸入實際小時；半日／全日：仍要輸入實際拍攝總小時；多日：輸入所有拍攝日的總小時，並填開始／結束日期。
                 </div>
+                {durationPackageWarning && (
+                  <div className="text-[12px] text-amber-700 mt-2 rounded border border-amber-300 bg-amber-50 px-2 py-1">
+                    {durationPackageWarning}
+                  </div>
+                )}
               </FormField>
             )}
             {quotePricingMode(form.serviceType) === "shot_count" && (
@@ -2327,6 +2498,14 @@ export default function QuoteForm() {
                       ["crewAssistants", "助理"],
                       ["crewVideographers", "錄影"],
                       ["crewOthers", "其他"],
+                      ["crewLightingTechnicians", "燈光師"],
+                      ["crewLightingAssistants", "燈光助理"],
+                      ["crewSoundRecordists", "收音師"],
+                      ["crewSoundAssistants", "收音助理"],
+                      ["crewCameraAssistants", "攝錄助理"],
+                      ["crewDirectors", "導演"],
+                      ["crewAssistantDirectors", "輔導演"],
+                      ["crewSetAssistants", "場務助理"],
                     ] as const
                   ).map(([key, label]) => (
                     <FormField key={key} label={label}>
@@ -2361,7 +2540,24 @@ export default function QuoteForm() {
               </div>
             )}
 
-            {priceSuggest?.suggestion && (
+            {!suggestionIsCurrent && isPricingLearningServiceType(form.serviceType) && (
+              <div className="md:col-span-2 text-xs text-muted-foreground" role="status">
+                {suggestionQuery.isError
+                  ? "未能載入本範圍建議，請稍後重試；舊建議不可套用。"
+                  : "範圍已更新，正在核對服務、數量、時數、人手、來源及項目；舊建議暫不顯示或套用。"}
+              </div>
+            )}
+            {priceSuggest?.baseline && (
+              <div className="md:col-span-2 p-3 rounded text-xs space-y-1" style={{ border: "1px solid rgba(212,168,67,0.22)", overflowAnchor: "none" }}>
+                <div style={{ color: "#d4a843" }}>固定基線 · 必須人工覆核（不是已學習可信價格）</div>
+                <div>基線參考 HK$ {priceSuggest.baseline.mid.toLocaleString("en-HK")}
+                  {priceSuggest.baseline.unitPrice != null ? ` · 單價 HK$ ${priceSuggest.baseline.unitPrice.toLocaleString("en-HK")}` : ""}
+                  {` · ${priceSuggest.baseline.kind} · 規則 ${priceSuggest.baseline.ruleVersion}`}
+                </div>
+                <p className="text-muted-foreground">固定基線 → 同條件可比成交修正 → 新報價前瞻驗證。建立新報價時由系統保存接受前原始預測；未有新單結果前尚未證明更準。成本未確認完整，並非完整毛利；未知成本不能判定是否高於成本底線，請先覆核，不會自動改寫明細。</p>
+              </div>
+            )}
+            {learnedSuggestionAllowed && priceSuggest?.suggestion && (
               <div
                 className="md:col-span-2 p-3 rounded space-y-2"
                 style={{
@@ -2380,7 +2576,7 @@ export default function QuoteForm() {
                     ? ` · ${priceSuggest.confidenceShortLabel}`
                     : ""}
                   {priceSuggest.winRate?.winPct != null
-                    ? ` · 同類勝率 ${priceSuggest.winRate.winPct}%（${priceSuggest.winRate.accepted}/${priceSuggest.winRate.decided}）`
+                    ? ` · 同類歷史接受率 ${priceSuggest.winRate.winPct}%（${priceSuggest.winRate.accepted}/${priceSuggest.winRate.decided}）`
                     : ""}
                   {form.leadSource
                     ? ` · 來源 ${form.leadSource}`
@@ -2390,7 +2586,7 @@ export default function QuoteForm() {
                   <div className="text-[11px]" style={{ color: "rgba(232,224,208,0.75)" }}>
                     {priceSuggest.leadSourceContext.note}
                     {priceSuggest.platformWinRate?.winPct != null
-                      ? ` 該平台勝率 ${priceSuggest.platformWinRate.winPct}%（${priceSuggest.platformWinRate.accepted}/${priceSuggest.platformWinRate.decided}）。`
+                      ? ` 該平台歷史接受率 ${priceSuggest.platformWinRate.winPct}%（${priceSuggest.platformWinRate.accepted}/${priceSuggest.platformWinRate.decided}）。`
                       : ""}
                     {priceSuggest.platformAvgOverBudgetOnPriceRejects != null
                       ? ` 該平台價拒平均高出預算約 HK$${priceSuggest.platformAvgOverBudgetOnPriceRejects.toLocaleString("en-HK")}。`
@@ -2433,6 +2629,8 @@ export default function QuoteForm() {
                   {priceSuggest.note}
                   {" "}
                   {priceSuggest.costFloorNote}
+                  {" 歷史拒單與價格只反映相關性，不代表降價會提高接受率；成本未確認完整，並非完整毛利。"}
+                  {priceSuggest.ruleVersion ? ` 規則 ${priceSuggest.ruleVersion}；可比報價 ${priceSuggest.sampleQuoteIds?.join("、") || "無"}。` : ""}
                   {pricingMode === "time_crew" &&
                   (form.durationPackage === "half_day" ||
                     form.durationPackage === "full_day" ||
@@ -2444,7 +2642,7 @@ export default function QuoteForm() {
             )}
 
             {priceSuggest &&
-              !priceSuggest.suggestion &&
+              (!learnedSuggestionAllowed || !priceSuggest.suggestion) &&
               form.serviceType &&
               isPricingLearningServiceType(form.serviceType) && (
               <div
@@ -2520,7 +2718,7 @@ export default function QuoteForm() {
                 )}
               </div>
               {form.emailInquiryId && (
-                <div style={{ fontSize: "0.75rem", color: "#4ade80", marginTop: "4px" }}>✓ 已關聯詢盤 #{form.emailInquiryId}，AI 估價準確度將自動記錄</div>
+                <div style={{ fontSize: "0.75rem", color: "#4ade80", marginTop: "4px" }}>✓ 已關聯詢盤 #{form.emailInquiryId}；歷史 AI 對照不等同新報價預測準確率</div>
               )}
             </FormField>
           </div>
@@ -2626,47 +2824,27 @@ export default function QuoteForm() {
                     報價項目定價建議
                   </div>
                   <div className="text-[11px] text-muted-foreground mt-1">
-                    以同服務類別、時數／人手／張數及數量級距的已成交報價，計算價格中位數及價格帶；拒單只作成交率參考，按需要逐項套用。只顯示有足夠成交資料的項目。
+                    學習建議須通過整體樣本門檻；固定營運規則另標示為人工覆核參考。逐項依後端可比條件及同名／數量匹配；歷史接受率只反映相關性，不是此價格的成交機率。零價、已包括、豁免及數量 0 的項目不會改寫，成本未確認完整請先覆核。
                   </div>
                 </div>
                 <button
                   type="button"
-                  className="px-2 py-1 rounded text-[11px]"
+                  disabled={!suggestionIsCurrent || suggestionQuery.isFetching}
+                  className="px-2 py-1 rounded text-[11px] disabled:opacity-40"
                   style={{
                     border: "1px solid rgba(212,168,67,0.45)",
                     color: "#d4a843",
                   }}
-                  onClick={() => {
-                    setForm((prev) => ({
-                      ...prev,
-                      items: prev.items.map((line) => {
-                        const hit = usableItemSuggestions.find(
-                          (s) =>
-                            s.description.trim() === line.description.trim()
-                        );
-                        if (!hit || hit.suggestedUnitPrice == null) return line;
-                        return {
-                          ...line,
-                          unitPrice: hit.suggestedUnitPrice,
-                          amount:
-                            hit.suggestedUnitPrice * Number(line.quantity),
-                        };
-                      }),
-                    }));
-                    toast.success("已套用有足夠資料的項目建議價");
-                  }}
+                  onClick={() => applyItemSuggestions()}
                 >
-                  套用全部可用建議
+                  人工覆核後套用全部可用參考
                 </button>
               </div>
               <div className="space-y-1.5">
-                {usableItemSuggestions.map((s) => {
-                  const idx = form.items.findIndex(
-                    (l) => l.description.trim() === s.description.trim()
-                  );
+                {usableItemSuggestions.map(({ suggestion: s, rowId }) => {
                   return (
                     <div
-                      key={`${s.description}-${idx}`}
+                      key={rowId}
                       className="flex flex-wrap items-center gap-2 rounded px-2 py-1.5 text-xs"
                       style={{ background: "rgba(0,0,0,0.22)" }}
                     >
@@ -2680,24 +2858,18 @@ export default function QuoteForm() {
                       </span>
                       <span className="text-muted-foreground">
                         {s.matchedBy === "固定營運規則"
-                          ? "固定營運規則"
-                          : `同類成交率 ${s.winRate ?? "—"}% · ${s.sampleCount} 筆成交 · ${s.confidence}`}
+                          ? "固定營運規則 · 必須人工覆核 · 非學習可信價格"
+                          : `歷史接受率 ${s.winRate ?? "—"}% · ${s.sampleCount} 筆成交 · ${s.confidence} · ${s.matchedBy}`}
                       </span>
-                      {idx >= 0 && (
-                        <button
-                          type="button"
-                          className="px-2 py-0.5 rounded"
-                          style={{
-                            border: "1px solid rgba(212,168,67,0.35)",
-                            color: "#d4a843",
-                          }}
-                          onClick={() =>
-                            updateItem(idx, "unitPrice", s.suggestedUnitPrice)
-                          }
-                        >
-                          套用
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        disabled={!suggestionIsCurrent || suggestionQuery.isFetching}
+                        className="px-2 py-0.5 rounded disabled:opacity-40"
+                        style={{ border: "1px solid rgba(212,168,67,0.35)", color: "#d4a843" }}
+                        onClick={() => applyItemSuggestions(rowId)}
+                      >
+                        {isFixedItemSuggestion(s) ? "人工覆核後套用" : "套用此行"}
+                      </button>
                     </div>
                   );
                 })}

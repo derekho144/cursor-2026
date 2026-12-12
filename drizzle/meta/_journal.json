@@ -519,6 +519,20 @@
       "when": 1794885000000,
       "tag": "0073_delivery_receipt_enabled",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "5",
+      "when": 1796537000000,
+      "tag": "0074_quote_video_crew_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "5",
+      "when": 1797097706815,
+      "tag": "0075_pricing_prediction_evidence",
+      "breakpoints": true
     }
   ]
 }

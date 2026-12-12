@@ -5,6 +5,8 @@
  * Early drafts with a later shoot still count. Override with env
  * PRICING_LEARNING_START_AT (ISO 8601).
  */
+import { PRICING_RULE_VERSION } from "./pricingEngine";
+
 const DEFAULT_START_AT = "2026-08-25T00:00:00+08:00";
 
 /**
@@ -182,35 +184,57 @@ export function getPricingLearningStartDateYmd(): string {
   }).format(getPricingLearningStartAt());
 }
 
-function normalizeShootingDateYmd(
-  shootingDate: string | null | undefined
-): string | null {
-  if (shootingDate == null) return null;
-  const raw = String(shootingDate).trim();
-  if (!raw) return null;
-  const m = raw.match(/^(\d{4}-\d{2}-\d{2})/);
-  return m ? m[1] : null;
+export function normalizeShootingDateYmd(shootingDate: string | null | undefined): string | null {
+  const raw = String(shootingDate ?? "").trim();
+  const match = raw.match(/^(\d{4}-\d{2}-\d{2})(?:$|[ T])/);
+  if (!match) return null;
+  const ymd = match[1];
+  const t = new Date(`${ymd}T00:00:00Z`);
+  return Number.isFinite(t.getTime()) && t.toISOString().slice(0, 10) === ymd ? ymd : null;
+}
+function hktYmd(date: Date): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Hong_Kong", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
 }
 
-/**
- * Eligible if createdAt ≥ start, OR shootingDate (calendar day) ≥ start day (HKT).
- */
+/** Conservative historical availability: no future creation/shoot/status edits. */
+export function pricingLearningTemporalReasons(input: {
+  id?: number; createdAt?: Date | string | null; shootingDate?: string | null;
+  updatedAt?: Date | string | null; excludeQuoteId?: number | null; asOf?: Date;
+}): string[] {
+  const asOf = input.asOf ?? new Date();
+  const now = asOf.getTime();
+  const reasons: string[] = [];
+  if (!Number.isFinite(now)) return ["invalid_as_of"];
+  if (input.excludeQuoteId != null && input.id === input.excludeQuoteId) reasons.push("edited_quote_self_sample");
+  const created = input.createdAt == null ? NaN : new Date(input.createdAt).getTime();
+  const updated = input.updatedAt == null ? NaN : new Date(input.updatedAt).getTime();
+  const shoot = normalizeShootingDateYmd(input.shootingDate);
+  if (input.createdAt != null && !Number.isFinite(created)) reasons.push("invalid_created_at");
+  if (Number.isFinite(created) && created > now) reasons.push("future_created_at");
+  if (input.updatedAt != null && !Number.isFinite(updated)) reasons.push("invalid_updated_at");
+  if (Number.isFinite(updated) && updated > now) reasons.push("updated_after_as_of");
+  if (String(input.shootingDate ?? "").trim() && shoot == null) reasons.push("invalid_shooting_date");
+  if (shoot != null && shoot > hktYmd(asOf)) reasons.push("future_shooting_date");
+  if (!((Number.isFinite(created) && created >= getPricingLearningStartAt().getTime()) ||
+        (shoot != null && shoot >= getPricingLearningStartDateYmd()))) reasons.push("before_learning_start");
+  return reasons;
+}
+
+/** Keep created OR shooting start rule, with a prospective upper bound. */
 export function isQuoteEligibleForPricingLearning(
   createdAt: Date | string | null | undefined,
-  shootingDate?: string | null
+  shootingDate?: string | null,
+  asOf: Date = new Date(),
+  updatedAt?: Date | string | null
 ): boolean {
-  if (createdAt != null) {
-    const t =
-      createdAt instanceof Date
-        ? createdAt.getTime()
-        : new Date(createdAt).getTime();
-    if (!Number.isNaN(t) && t >= getPricingLearningStartAt().getTime()) {
-      return true;
-    }
-  }
-  const shootYmd = normalizeShootingDateYmd(shootingDate);
-  if (shootYmd) {
-    return shootYmd >= getPricingLearningStartDateYmd();
-  }
-  return false;
+  return pricingLearningTemporalReasons({ createdAt, shootingDate, asOf, updatedAt }).length === 0;
+}
+
+export const PRICING_LEARNING_RULE_VERSION = `accepted-comparable-v2:${PRICING_RULE_VERSION}`;
+
+/** Fixed rules are not historical evidence and never unlock automatic pricing. */
+export function fixedBaselineConfidence(trust: ReturnType<typeof evaluateSuggestConfidence>) {
+  return { ...trust, confidence: "none" as const, showSuggestion: true,
+    label: "固定基價 · 須人手覆核（歷史樣本不足）", shortLabel: "固定基價／人手覆核",
+    note: "已知固定規則基價；不足 8 筆可靠可比成交，沒有學習修正，並非歷史可信價格。" };
 }

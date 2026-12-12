@@ -56,13 +56,13 @@ export const QUOTE_EMAIL_JOB_TIMEOUT_MS = 120_000;
 
 function prune(): void {
   const now = Date.now();
-  for (const [id, j] of jobs) {
+  for (const [id, j] of Array.from(jobs.entries())) {
     if (j.status !== "queued" && j.status !== "running" && j.finishedAt && now - j.finishedAt > STALE_MS) {
       jobs.delete(id);
     }
   }
   if (jobs.size <= MAX_TRACKED) return;
-  const finished = [...jobs.entries()]
+  const finished = Array.from(jobs.entries())
     .filter(([, j]) => j.status !== "queued" && j.status !== "running")
     .sort((a, b) => (a[1].finishedAt ?? 0) - (b[1].finishedAt ?? 0));
   for (const [id] of finished.slice(0, Math.max(0, finished.length - MAX_TRACKED / 2))) {

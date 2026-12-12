@@ -303,6 +303,14 @@ export async function createQuote(
   if (!db) throw new Error("DB not available");
   await ensureAdsQuoteAttributionSchema();
   const quoteNumber = await generateQuoteNumber();
+  const pricing = await import("./pricingPrediction");
+  let prediction: Awaited<ReturnType<typeof pricing.prepareNewQuotePrediction>> = null;
+  let pricingPredictionWarning: string | null = null;
+  try {
+    prediction = await pricing.prepareNewQuotePrediction(data);
+  } catch {
+    pricingPredictionWarning = "報價已儲存，但開單前價格預測未能計算；此單不會列作已驗證新單。";
+  }
   const { items, ...quoteData } = data;
 
   await db.insert(quotes).values({ ...quoteData, quoteNumber });
@@ -357,7 +365,14 @@ export async function createQuote(
     await db.delete(quotes).where(eq(quotes.id, newQuote.id));
     throw error;
   }
-  return newQuote;
+  let pricingPredictionSaved = false;
+  try {
+    pricingPredictionSaved = await pricing.savePreparedQuotePrediction(newQuote.id, prediction);
+  } catch {
+    pricingPredictionWarning = "報價已儲存，但價格預測記錄未能保存；此單不會列作已驗證新單，請勿重複開單。";
+    console.warn("[PricingPrediction] New quote snapshot was not saved", newQuote.id);
+  }
+  return { ...newQuote, pricingPredictionSaved, pricingPredictionWarning };
 }
 
 export async function getQuotes(opts: {
@@ -461,6 +476,17 @@ export async function updateQuote(
       await db.insert(quoteItems).values(
         items.map((item, idx) => ({ ...item, quoteId: id, sortOrder: idx }))
       );
+    }
+  }
+  if (quoteData.status === "accepted" || quoteData.status === "rejected") {
+    try {
+      const { recordQuotePricingOutcome } = await import("./pricingPrediction");
+      await recordQuotePricingOutcome(id);
+    } catch {
+      // Preserve the saved financial record, but never silently invent an outcome.
+      console.warn("[PricingPrediction] Terminal decision saved without validation evidence", id);
+      const quote = await getQuoteById(id);
+      return quote ? { ...quote, pricingPredictionWarning: "報價狀態已更新，但價格驗證結果未能保存；此單暫不加入新單學習。" } : null;
     }
   }
   return getQuoteById(id);
@@ -4075,77 +4101,19 @@ export async function getTimeWeightedHistoricalPricing(serviceType: string) {
   };
 }
 
-// ─── AI Quote Learning: Deviation Correction Factor (E) ──────────────────────
-// 計算各服務類型的歷史偏差修正係數
-// correctionFactor = avg(actual / estimated) — 基於最近 20 筆成交對比
-// 若 correctionFactor = 1.2，代表 AI 一直低估 20%，下次估價應乘以 1.2
-// 限制修正係數在 0.5–2.0 之間，偏差 < 5% 時返回 1.0（不修正）
-export async function getDeviationCorrectionFactor(serviceType: string): Promise<{
+/**
+ * @deprecated Legacy AI-estimate feedback was circular and used non-comparable totals.
+ * No current pricing route uses this API. Use suggestPriceFromLearning's independently
+ * comparable baseline calibration instead; never train on corrected estimated_total.
+ */
+export async function getDeviationCorrectionFactor(_serviceType: string): Promise<{
   correctionFactor: number;
   sampleCount: number;
   avgDeviation: number;
   confidence: "high" | "medium" | "low";
   note: string;
 } | null> {
-  const db = await getDb();
-  if (!db) return null;
-
-  const CUSTOM_SERVICE_TYPES = ["kol_mi", "video_production", "menu_design", "ad_video", "graphic_design"];
-  if (CUSTOM_SERVICE_TYPES.includes(serviceType)) return null;
-
-  try {
-    const rows = await db.execute(
-      sql`SELECT
-        ei.estimated_total,
-        CAST(q.total AS DECIMAL(10,2)) as actual_total
-       FROM email_inquiries ei
-       INNER JOIN quotes q ON q.email_inquiry_id = ei.id
-       WHERE ei.estimated_total IS NOT NULL AND ei.estimated_total > 0
-         AND q.total IS NOT NULL AND CAST(q.total AS DECIMAL(10,2)) > 0
-         AND q.status = 'accepted'
-         AND JSON_UNQUOTE(JSON_EXTRACT(ei.ai_parsed, '$.serviceType')) = ${serviceType}
-       ORDER BY ei.id DESC
-       LIMIT 20`
-    );
-
-    const data = (rows[0] as unknown as any[]);
-    if (!data || data.length < 3) return null;
-
-    const ratios = data
-      .map((r: any) => Number(r.actual_total) / Number(r.estimated_total))
-      .filter(ratio => ratio >= 0.2 && ratio <= 5.0);
-
-    if (ratios.length < 3) return null;
-
-    const avgRatio = ratios.reduce((sum, r) => sum + r, 0) / ratios.length;
-    const correctionFactor = Math.max(0.5, Math.min(2.0, avgRatio));
-    const avgDeviation = Math.round((avgRatio - 1) * 100);
-
-    const confidence: "high" | "medium" | "low" =
-      ratios.length >= 10 ? "high" :
-      ratios.length >= 5 ? "medium" : "low";
-
-    if (Math.abs(avgDeviation) < 5) {
-      return {
-        correctionFactor: 1.0,
-        sampleCount: ratios.length,
-        avgDeviation,
-        confidence,
-        note: `偏差 ${avgDeviation > 0 ? "+" : ""}${avgDeviation}%，在 ±5% 範圍內，無需修正`,
-      };
-    }
-
-    const direction = avgDeviation > 0 ? "低估" : "高估";
-    return {
-      correctionFactor: Math.round(correctionFactor * 100) / 100,
-      sampleCount: ratios.length,
-      avgDeviation,
-      confidence,
-      note: `基於 ${ratios.length} 筆成交對比，AI 平均${direction} ${Math.abs(avgDeviation)}%，已自動修正`,
-    };
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 // ─── Quote Follow-Up ──────────────────────────────────────────────────────

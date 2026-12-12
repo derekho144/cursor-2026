@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { ArrowLeft, Edit2, Save, X, Building2, Mail, Phone, MapPin, FileText, Plus, Tag } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { SERVICE_LABELS } from "@/lib/serviceLabels";
+import { getServiceLabelBilingual } from "@/lib/serviceLabels";
 
 const CLIENT_SOURCES = [
   { value: "gmail",       label: "Gmail 詢價" },
@@ -323,7 +323,7 @@ export default function ClientDetail() {
                       <div>
                         <div className="text-sm font-medium" style={{ color: "#d4a843" }}>{quote.quoteNumber}</div>
                         <div className="text-xs text-muted-foreground mt-0.5">
-                          {SERVICE_LABELS[quote.serviceType] ?? quote.serviceType}
+                          {getServiceLabelBilingual(quote.serviceType)}
                           {quote.shootingDate && ` · ${quote.shootingDate}`}
                         </div>
                       </div>

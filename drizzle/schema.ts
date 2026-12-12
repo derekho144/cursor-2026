@@ -98,6 +98,14 @@ export const quotes = mysqlTable("quotes", {
   crewAssistants: int("crewAssistants").notNull().default(0),
   crewVideographers: int("crewVideographers").notNull().default(0),
   crewOthers: int("crewOthers").notNull().default(0),
+  crewLightingTechnicians: int("crewLightingTechnicians").notNull().default(0),
+  crewLightingAssistants: int("crewLightingAssistants").notNull().default(0),
+  crewSoundRecordists: int("crewSoundRecordists").notNull().default(0),
+  crewSoundAssistants: int("crewSoundAssistants").notNull().default(0),
+  crewCameraAssistants: int("crewCameraAssistants").notNull().default(0),
+  crewDirectors: int("crewDirectors").notNull().default(0),
+  crewAssistantDirectors: int("crewAssistantDirectors").notNull().default(0),
+  crewSetAssistants: int("crewSetAssistants").notNull().default(0),
   deliveryMethod: text("deliveryMethod"),
   leadSource: varchar("leadSource", { length: 64 }),
   /** Google Ads click id (auto-tagging) — primary join key to Ads */
@@ -157,6 +165,35 @@ export const quotes = mysqlTable("quotes", {
 
 export type Quote = typeof quotes.$inferSelect;
 export type InsertQuote = typeof quotes.$inferInsert;
+
+// Prospective evidence is append-only; never backfill historical predictions.
+export const pricingPredictions = mysqlTable("pricing_predictions", {
+  id: int("id").autoincrement().primaryKey(),
+  quoteId: int("quote_id").notNull().unique(),
+  capturedAt: timestamp("captured_at", { fsp: 3 }).notNull(),
+  ruleVersion: varchar("rule_version", { length: 64 }).notNull(),
+  scopeFingerprint: varchar("scope_fingerprint", { length: 64 }).notNull(),
+  inputJson: json("input_json").notNull(),
+  sampleQuoteIds: json("sample_quote_ids").notNull(),
+  baselineNet: decimal("baseline_net", { precision: 12, scale: 2 }),
+  predictedNet: decimal("predicted_net", { precision: 12, scale: 2 }),
+  confidence: varchar("confidence", { length: 32 }).notNull(),
+  captureStatus: varchar("capture_status", { length: 24 }).notNull(),
+});
+export type PricingPrediction = typeof pricingPredictions.$inferSelect;
+
+// Freeze the first terminal decision; later edits cannot rewrite accuracy.
+export const pricingPredictionOutcomes = mysqlTable("pricing_prediction_outcomes", {
+  id: int("id").autoincrement().primaryKey(),
+  predictionId: int("prediction_id").notNull().unique(),
+  quoteId: int("quote_id").notNull(),
+  observedAt: timestamp("observed_at", { fsp: 3 }).notNull(),
+  status: varchar("status", { length: 24 }).notNull(),
+  scopeMatches: boolean("scope_matches").notNull(),
+  actualNet: decimal("actual_net", { precision: 12, scale: 2 }).notNull(),
+  actualTotal: decimal("actual_total", { precision: 12, scale: 2 }).notNull(),
+});
+export type PricingPredictionOutcome = typeof pricingPredictionOutcomes.$inferSelect;
 
 // ─── Quote Items (報價單項目) ──────────────────────────────────────
 export const quoteItems = mysqlTable("quote_items", {

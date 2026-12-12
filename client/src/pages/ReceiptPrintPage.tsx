@@ -10,7 +10,7 @@ import { useParams } from "wouter";
 import { trpc } from "@/lib/trpc";
 import { useEffect } from "react";
 import { Loader2 } from "lucide-react";
-import { SERVICE_LABELS } from "@/lib/serviceLabels";
+import { getServiceLabelBilingual } from "@/lib/serviceLabels";
 import {
   SECTION_B_OPTION_LABEL,
   isQuoteSectionHeader,
@@ -311,7 +311,7 @@ export default function ReceiptPrintPage() {
             </div>
             <div style={S.serviceCol}>
               <div style={S.sectionLabel}>SERVICE DETAILS</div>
-              <div style={S.serviceType}>{SERVICE_LABELS[quote.serviceType] ?? quote.serviceType}</div>
+              <div style={S.serviceType}>{getServiceLabelBilingual(quote.serviceType)}</div>
             </div>
           </div>
 

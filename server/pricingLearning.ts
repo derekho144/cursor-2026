@@ -5,7 +5,7 @@
  */
 import { and, desc, eq, gte, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import { getDb } from "./db";
-import { emailInquiries, quoteItems, quotes } from "../drizzle/schema";
+import { emailInquiries, quoteItems, quotes, pricingPredictions, pricingPredictionOutcomes } from "../drizzle/schema";
 import {
   crewBucketLabel,
   extractCrewHighConfidence,
@@ -16,6 +16,10 @@ import {
   hoursBucketLabel,
   summarizeTotals,
   timeWeightedMedian,
+  retainPricingRows,
+  pricingSampleContentReasons,
+  paidPhotographyQuantity,
+  prospectivePricingEvidenceReasons,
   type CrewBucket,
   type HoursBucket,
   type QuoteShootFeatures,
@@ -23,7 +27,6 @@ import {
 } from "./pricingLearningExtract";
 import {
   isPricingLearningServiceType,
-  PRICING_LEARNING_EXCLUDED_TYPES,
   quotePricingMode,
   shotCountBucketLabel,
   SHOT_COUNT_SERVICE_TYPES,
@@ -48,12 +51,19 @@ import {
   pricingLearningStartAtIso,
   PRICING_LEARNING_EXCLUDED_QUOTE_NUMBERS,
   SUGGEST_TRUST,
+  pricingLearningTemporalReasons,
+  PRICING_LEARNING_RULE_VERSION,
+  fixedBaselineConfidence,
 } from "../shared/pricingLearningConfig";
 import { resolvePlatformSuggestRows } from "../shared/pricingLeadSourcePolicy";
 import {
   buildItemPriceSuggestions,
   type ItemSuggestInput,
 } from "../shared/itemPriceSuggestions";
+
+import { getBaselinePrice, calibrateBaseline } from "../shared/pricingEngine";
+import { lineAmount } from "../shared/quoteLineItemKind";
+import { pricingPredictionScopeFingerprint } from "../shared/pricingPredictionScope";
 
 const MIN_BUCKET_SAMPLES = 2;
 
@@ -85,6 +95,9 @@ export interface PricingLearningQuoteRow {
   learningTotalSource: "photographer_crew" | "quote_total" | null;
   shootingDate: string | null;
   createdAt: Date | null;
+  updatedAt: Date | null;
+  exclusionReasons: string[];
+  reliableFundamentals: boolean;
   team: string | null;
   features: QuoteShootFeatures;
   itemSummaries: string[];
@@ -93,6 +106,7 @@ export interface PricingLearningQuoteRow {
     description: string;
     quantity: number;
     unitPrice: number;
+    amount: number | null;
     category: string | null;
   }>;
   estimatedTotal: number | null;
@@ -132,6 +146,8 @@ async function loadLearningQuotesWithItems(opts?: {
   limit?: number;
   /** Default: accepted + rejected (both useful for price learning). */
   statuses?: Array<"accepted" | "rejected">;
+  excludeQuoteId?: number | null;
+  asOf?: Date;
 }) {
   const db = await getDb();
   if (!db) return [];
@@ -142,21 +158,11 @@ async function loadLearningQuotesWithItems(opts?: {
   }
 
   const statuses = opts?.statuses ?? (["accepted", "rejected"] as const);
-  const excludedTypes = Array.from(PRICING_LEARNING_EXCLUDED_TYPES);
-  const excludedQuoteNumbers = Array.from(
-    PRICING_LEARNING_EXCLUDED_QUOTE_NUMBERS
-  );
+  // Keep excluded rows available for the overview's explainable exclusion list.
   const conditions = [
     inArray(quotes.status, statuses as any),
     sql`CAST(${quotes.total} AS DECIMAL(12,2)) > 0`,
-    notInArray(quotes.serviceType, excludedTypes as any),
-    pricingLearningStartCondition(),
   ];
-  if (excludedQuoteNumbers.length > 0) {
-    conditions.push(
-      notInArray(quotes.quoteNumber, excludedQuoteNumbers as any)
-    );
-  }
   if (opts?.serviceType) {
     conditions.push(eq(quotes.serviceType, opts.serviceType as any));
   }
@@ -172,6 +178,7 @@ async function loadLearningQuotesWithItems(opts?: {
       total: quotes.total,
       shootingDate: quotes.shootingDate,
       createdAt: quotes.createdAt,
+      updatedAt: quotes.updatedAt,
       team: quotes.team,
       notes: quotes.notes,
       equipment: quotes.equipment,
@@ -183,10 +190,19 @@ async function loadLearningQuotesWithItems(opts?: {
       crewAssistants: quotes.crewAssistants,
       crewVideographers: quotes.crewVideographers,
       crewOthers: quotes.crewOthers,
+      crewLightingTechnicians: quotes.crewLightingTechnicians,
+      crewLightingAssistants: quotes.crewLightingAssistants,
+      crewSoundRecordists: quotes.crewSoundRecordists,
+      crewSoundAssistants: quotes.crewSoundAssistants,
+      crewCameraAssistants: quotes.crewCameraAssistants,
+      crewDirectors: quotes.crewDirectors,
+      crewAssistantDirectors: quotes.crewAssistantDirectors,
+      crewSetAssistants: quotes.crewSetAssistants,
       rejectedReason: quotes.rejectedReason,
       rejectedBudgetMax: quotes.rejectedBudgetMax,
       rejectedCompetitorPrice: quotes.rejectedCompetitorPrice,
       leadSource: quotes.leadSource,
+      currency: quotes.currency,
     })
     .from(quotes)
     .where(and(...conditions))
@@ -207,6 +223,17 @@ async function loadLearningQuotesWithItems(opts?: {
     })
     .from(quoteItems)
     .where(inArray(quoteItems.quoteId, ids));
+
+  // Read-only immutable evidence. No snapshot means a legacy pre-cutover quote.
+  const predictions = await db.select({ id: pricingPredictions.id, quoteId: pricingPredictions.quoteId,
+    capturedAt: pricingPredictions.capturedAt, scopeFingerprint: pricingPredictions.scopeFingerprint }).from(pricingPredictions).where(inArray(pricingPredictions.quoteId, ids));
+  const outcomes = predictions.length ? await db.select({ predictionId: pricingPredictionOutcomes.predictionId,
+    status: pricingPredictionOutcomes.status, scopeMatches: pricingPredictionOutcomes.scopeMatches,
+    observedAt: pricingPredictionOutcomes.observedAt, actualNet: pricingPredictionOutcomes.actualNet,
+    actualTotal: pricingPredictionOutcomes.actualTotal }).from(pricingPredictionOutcomes)
+    .where(inArray(pricingPredictionOutcomes.predictionId, predictions.map((p) => p.id))) : [];
+  const predictionByQuote = new Map(predictions.map((p) => [p.quoteId, p]));
+  const outcomeByPrediction = new Map(outcomes.map((o) => [o.predictionId, o]));
 
   const itemsByQuote = new Map<number, typeof items>();
   for (const it of items) {
@@ -243,6 +270,14 @@ async function loadLearningQuotesWithItems(opts?: {
       crewAssistants: q.crewAssistants,
       crewVideographers: q.crewVideographers,
       crewOthers: q.crewOthers,
+      crewLightingTechnicians: q.crewLightingTechnicians,
+      crewLightingAssistants: q.crewLightingAssistants,
+      crewSoundRecordists: q.crewSoundRecordists,
+      crewSoundAssistants: q.crewSoundAssistants,
+      crewCameraAssistants: q.crewCameraAssistants,
+      crewDirectors: q.crewDirectors,
+      crewAssistantDirectors: q.crewAssistantDirectors,
+      crewSetAssistants: q.crewSetAssistants,
       team: q.team,
       notes: q.notes,
       equipment: q.equipment,
@@ -250,10 +285,7 @@ async function loadLearningQuotesWithItems(opts?: {
       total: quoteTotal,
     });
     // Crew/time learning uses photographer-only money when photobooth/etc. are mixed in.
-    const total =
-      features.learningTotal != null && features.learningTotal > 0
-        ? features.learningTotal
-        : quoteTotal;
+    let total = features.learningTotal ?? quoteTotal;
     const estimatedTotal =
       q.emailInquiryId != null
         ? estimateByInquiry.get(q.emailInquiryId) ?? null
@@ -263,23 +295,54 @@ async function loadLearningQuotesWithItems(opts?: {
         ? Math.round(((quoteTotal - estimatedTotal) / estimatedTotal) * 1000) / 10
         : null;
 
-    const hasStructuredHours =
-      q.shootHours != null && Number(q.shootHours) > 0;
-    const hasStructuredShotCount =
-      q.shotCount != null && Number(q.shotCount) > 0;
-    const hasStructuredCrew =
-      (q.crewPhotographers ?? 0) +
-        (q.crewAssistants ?? 0) +
-        (q.crewVideographers ?? 0) +
-        (q.crewOthers ?? 0) >
-      0;
+    // Flags follow the actual validated extraction (all 12 crew roles).
+    const hasStructuredHours = features.hoursSource === "structured";
+    const hasStructuredShotCount = features.shotCountSource === "structured";
+    const hasStructuredCrew = features.crewSource === "structured";
+    const prediction = predictionByQuote.get(q.id);
+    const outcome = prediction ? outcomeByPrediction.get(prediction.id) : null;
+    const exclusionReasons = [
+      ...prospectivePricingEvidenceReasons({ prediction, outcome: prediction ? outcomeByPrediction.get(prediction.id) : null,
+        status: q.status, asOf: opts?.asOf }),
+      ...pricingLearningTemporalReasons({ id: q.id, createdAt: q.createdAt, shootingDate: q.shootingDate,
+        updatedAt: q.updatedAt, asOf: opts?.asOf, excludeQuoteId: opts?.excludeQuoteId }),
+      ...pricingSampleContentReasons({ serviceType: q.serviceType, shotCount: q.shotCount, items: qItems }),
+    ];
+    if (prediction && prediction.scopeFingerprint !== pricingPredictionScopeFingerprint({ ...q, items: qItems })) {
+      exclusionReasons.push("prospective_current_scope_changed");
+    }
+    // Post-acceptance price edits cannot become new training evidence. Freeze the
+    // first accepted net; if current lines changed, do not suggest their prices.
+    if (outcome?.status === "accepted" && outcome.scopeMatches) {
+      const frozenNet = Number(outcome.actualNet);
+      if (Number.isFinite(frozenNet) && frozenNet >= 0) {
+        if (Math.abs(total - frozenNet) > 0.01 || Math.abs(quoteTotal - Number(outcome.actualTotal)) > 0.01) {
+          exclusionReasons.push("prospective_price_changed_after_outcome");
+        }
+        total = frozenNet;
+        features.learningTotal = frozenNet;
+        features.pricePerHour = features.hours ? Math.round(frozenNet / features.hours) : null;
+        features.pricePerShot = features.shotCount ? Math.round(frozenNet / features.shotCount) : null;
+      }
+    }
+    if (!isPricingLearningServiceType(q.serviceType)) exclusionReasons.push("excluded_service_type");
+    if (!isPricingLearningQuoteNumber(q.quoteNumber)) exclusionReasons.push("manually_excluded_quote_number");
+    if (!(total > 0)) exclusionReasons.push("no_paid_learning_scope");
+    const selectedText = qItems.filter((i) => Number(i.quantity) > 0).map((i) => i.description).join("\n");
+    const explicitCrew = [q.team, selectedText, q.notes].some((text) => extractCrewHighConfidence(text ?? "") != null);
+    const sampleMode = quotePricingMode(q.serviceType);
+    const reliableFundamentals = sampleMode === "shot_count"
+      ? features.shotCount != null
+      : sampleMode === "time_crew"
+        ? features.hours != null && (hasStructuredCrew || explicitCrew)
+        : true;
 
     const status =
       q.status === "rejected" ? ("rejected" as const) : ("accepted" as const);
     const reasonDef = rejectReasonByLabel(q.rejectedReason);
     const durationPackage = resolveDurationPackage({
       durationPackage: q.durationPackage,
-      shootHours: q.shootHours,
+      shootHours: features.hours,
     });
 
     return {
@@ -297,6 +360,9 @@ async function loadLearningQuotesWithItems(opts?: {
       learningTotalSource: features.learningTotalSource,
       shootingDate: q.shootingDate,
       createdAt: q.createdAt,
+      updatedAt: q.updatedAt,
+      exclusionReasons,
+      reliableFundamentals,
       team: q.team,
       features,
       itemSummaries: qItems
@@ -309,6 +375,7 @@ async function loadLearningQuotesWithItems(opts?: {
         description: String(i.description ?? ""),
         quantity: Number(i.quantity) || 0,
         unitPrice: Number(i.unitPrice) || 0,
+        amount: i.amount != null && Number.isFinite(Number(i.amount)) ? Number(i.amount) : null,
         category: i.category != null ? String(i.category) : null,
       })),
       estimatedTotal,
@@ -419,10 +486,19 @@ function buildWinAnalytics(allRows: PricingLearningQuoteRow[]) {
 }
 
 export async function getPricingLearningOverview() {
-  const allRows = await loadLearningQuotesWithItems({
+  const loadedRows = await loadLearningQuotesWithItems({
     limit: 3000,
     statuses: ["accepted", "rejected"],
   });
+  return pricingLearningOverviewFromRows(loadedRows);
+}
+
+/** Pure overview aggregation: missing totals are counted before the 40-row UI cap. */
+export function pricingLearningOverviewFromRows(loadedRows: PricingLearningQuoteRow[]) {
+  const excludedQuotes = loadedRows.filter((r) => r.exclusionReasons.length > 0).map((r) => ({
+    id: r.id, quoteNumber: r.quoteNumber, serviceType: r.serviceType, reasons: r.exclusionReasons,
+  }));
+  const allRows = loadedRows.filter((r) => r.exclusionReasons.length === 0);
   /** Winning prices only — rejected totals must not skew mid/avg. */
   const rows = allRows.filter((r) => r.status === "accepted");
   const rejectedCount = allRows.filter((r) => r.status === "rejected").length;
@@ -497,7 +573,7 @@ export async function getPricingLearningOverview() {
       .filter((n): n is number => n != null && n > 0)
   );
   const withShotRows = rows.filter(
-    (r) => r.features.shotCount != null && r.features.shotCount > 0
+    (r) => SHOT_COUNT_SERVICE_TYPES.has(r.serviceType) && r.features.shotCount != null && r.features.shotCount > 0
   );
   const pricePerShotStats = summarizeTotals(
     withShotRows
@@ -519,7 +595,29 @@ export async function getPricingLearningOverview() {
           within30Pct: paired.filter((r) => Math.abs(r.accuracyPct!) <= 30).length,
         };
 
-  const incomplete = allRows
+  const monthlyAiAccuracy = Array.from(
+    paired.reduce((map, row) => {
+      const rawDate = row.shootingDate || row.createdAt?.toISOString() || "";
+      const month = rawDate.slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(month)) return map;
+      const bucket = map.get(month) ?? { errors: [] as number[], signed: [] as number[] };
+      bucket.errors.push(Math.abs(row.accuracyPct!));
+      bucket.signed.push(row.accuracyPct!);
+      map.set(month, bucket);
+      return map;
+    }, new Map<string, { errors: number[]; signed: number[] }>())
+  )
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([month, bucket]) => ({
+      month,
+      pairedCount: bucket.errors.length,
+      avgAbsErrorPct: Math.round((bucket.errors.reduce((a, b) => a + b, 0) / bucket.errors.length) * 10) / 10,
+      avgSignedErrorPct: Math.round((bucket.signed.reduce((a, b) => a + b, 0) / bucket.signed.length) * 10) / 10,
+      within15Pct: bucket.errors.filter((n) => n <= 15).length,
+      within15Rate: Math.round((bucket.errors.filter((n) => n <= 15).length / bucket.errors.length) * 1000) / 10,
+    }));
+
+  const incompleteRows = allRows
     .filter((r) => {
       const mode = quotePricingMode(r.serviceType);
       if (mode === "shot_count") return r.features.shotCountBucket === "unknown";
@@ -530,9 +628,8 @@ export async function getPricingLearningOverview() {
         );
       }
       return false;
-    })
-    .slice(0, 40)
-    .map((r) => ({
+    });
+  const incomplete = incompleteRows.slice(0, 40).map((r) => ({
       id: r.id,
       quoteNumber: r.quoteNumber,
       clientName: r.clientCompany || r.clientName,
@@ -573,13 +670,15 @@ export async function getPricingLearningOverview() {
       r.features.crewSource !== "structured"
   ).length;
 
-  const incompleteAccepted = incomplete.filter((r) => r.status === "accepted")
+  const incompleteAccepted = incompleteRows.filter((r) => r.status === "accepted")
     .length;
-  const incompleteRejected = incomplete.filter((r) => r.status === "rejected")
+  const incompleteRejected = incompleteRows.filter((r) => r.status === "rejected")
     .length;
 
   return {
     generatedAt: new Date().toISOString(),
+    excludedQuotes,
+    excludedQuoteCount: excludedQuotes.length,
     learningStartAt: pricingLearningStartAtIso(),
     learningStartLabel: formatPricingLearningStartAtLabel(),
     learningScopeNote: `只計 ${formatPricingLearningStartAtLabel()}（香港時間）起：開單日或拍攝日任一達標即納入；兩者都早過起點嘅舊單唔作學習參考。`,
@@ -608,7 +707,7 @@ export async function getPricingLearningOverview() {
       textOnlyHours,
       textOnlyCrew,
       withAiPair: paired.length,
-      incompleteCount: incomplete.length,
+      incompleteCount: incompleteRows.length,
       incompleteAccepted,
       incompleteRejected,
     },
@@ -640,7 +739,7 @@ export async function getPricingLearningOverview() {
         "已接受＋已拒絕都會回填結構化欄位；成交中位／建議價仍然只用已接受，避免拒單價拉歪。",
         "產品／食物／珠寶等：填「交付張數」；活動／錄影：填時數同人手。",
         "統計已自動剔除極端離群成交價（IQR），近半年成交權重較高。",
-        incomplete.length > 0
+        incompleteRows.length > 0
           ? `尚有約 ${incompleteAccepted} 筆已接受、${incompleteRejected} 筆已拒絕缺對應基礎資料（見下表）；無訊號嘅要人手補。`
           : "基礎資料覆蓋良好。",
       ],
@@ -657,16 +756,17 @@ export async function getPricingLearningOverview() {
     crewBuckets,
     shotBuckets,
     aiAccuracy,
+    monthlyAiAccuracy,
     winAnalytics: buildWinAnalytics(allRows),
   };
 }
 
 export async function getPricingLearningByServiceType(serviceType: string) {
-  const allRows = await loadLearningQuotesWithItems({
+  const allRows = (await loadLearningQuotesWithItems({
     serviceType,
     limit: 1000,
     statuses: ["accepted", "rejected"],
-  });
+  })).filter((r) => r.exclusionReasons.length === 0);
   const rows = allRows.filter((r) => r.status === "accepted");
   const rejectedCount = allRows.filter((r) => r.status === "rejected").length;
 
@@ -818,23 +918,11 @@ export async function getLearningAutoDraftGate(serviceType: string): Promise<{
   if (!serviceType || !isPricingLearningServiceType(serviceType)) {
     return { ready: false, acceptedCount: 0, confidence: "none" };
   }
-  const data = await getPricingLearningByServiceType(serviceType);
-  const mode = quotePricingMode(serviceType);
-  const structuredCount =
-    mode === "shot_count"
-      ? data.coverage.withStructuredShots
-      : Math.min(
-          data.coverage.withStructuredHours,
-          data.coverage.withStructuredCrew
-        );
-  const trust = evaluateSuggestConfidence({
-    acceptedCount: data.acceptedCount,
-    structuredCount,
-  });
+  const data = await suggestPriceFromLearning({ serviceType });
   return {
-    ready: isLearningReadyForAutoDraft(trust.confidence),
-    acceptedCount: data.acceptedCount,
-    confidence: trust.confidence,
+    ready: isLearningReadyForAutoDraft(data.confidence),
+    acceptedCount: data.sampleCount,
+    confidence: data.confidence,
   };
 }
 
@@ -842,23 +930,33 @@ export async function getLearningAutoDraftGate(serviceType: string): Promise<{
  * Statistical price suggestion from accepted history, filtered by fundamentals.
  * Also returns win-rate context (accepted vs rejected) and 3-tier package hints.
  */
-export async function suggestPriceFromLearning(input: {
+export interface PricingLearningSuggestInput {
   serviceType: string;
   hours?: number | null;
   crewSize?: number | null;
   shotCount?: number | null;
   durationPackage?: string | null;
-  /** Quote form 詢價來源 — adjusts mid/packages by platform budget skew */
   leadSource?: string | null;
-  /** Current quote line items — drives per-item unit-price suggestions */
   items?: ItemSuggestInput[] | null;
-}) {
-  const allRows = await loadLearningQuotesWithItems({
-    serviceType: input.serviceType,
-    limit: 1000,
-    statuses: ["accepted", "rejected"],
+  excludeQuoteId?: number | null;
+  asOf?: Date;
+}
+
+export async function suggestPriceFromLearning(input: PricingLearningSuggestInput) {
+  const loaded = await loadLearningQuotesWithItems({
+    serviceType: input.serviceType, limit: 1000, statuses: ["accepted", "rejected"],
+    asOf: input.asOf, excludeQuoteId: input.excludeQuoteId,
   });
-  const rows = allRows.filter((r) => r.status === "accepted");
+  return suggestPriceFromRows(input, loaded);
+}
+
+/** Pure core: no query/writes, usable for independent validation and regressions. */
+export function suggestPriceFromRows(input: PricingLearningSuggestInput, loaded: PricingLearningQuoteRow[]) {
+  const asOf = input.asOf ?? new Date();
+  const allRows = loaded.filter((r) => r.serviceType === input.serviceType && r.exclusionReasons.length === 0 &&
+    pricingLearningTemporalReasons({ id: r.id, createdAt: r.createdAt, shootingDate: r.shootingDate,
+      updatedAt: r.updatedAt, asOf, excludeQuoteId: input.excludeQuoteId }).length === 0);
+  const rows = allRows.filter((r) => r.status === "accepted" && r.reliableFundamentals);
   const mode = quotePricingMode(input.serviceType);
   const durationPkg = resolveDurationPackage({
     durationPackage: input.durationPackage,
@@ -886,96 +984,100 @@ export async function suggestPriceFromLearning(input: {
         }).shotCountBucket
       : null;
 
-  let matched = rows;
-  if (mode === "shot_count") {
-    if (targetShots && targetShots !== "unknown") {
-      const filtered = matched.filter(
-        (r) => r.features.shotCountBucket === targetShots
-      );
-      if (filtered.length >= MIN_BUCKET_SAMPLES) matched = filtered;
+  // Fundamental requested constraints are hard filters: never broaden silently.
+  const invalidRequested = (input.hours != null && (!Number.isFinite(input.hours) || input.hours <= 0 || input.hours > 72)) ||
+    (input.shotCount != null && (!Number.isInteger(input.shotCount) || input.shotCount <= 0 || input.shotCount > 5000)) ||
+    (input.crewSize != null && (!Number.isInteger(input.crewSize) || input.crewSize <= 0 || input.crewSize > 20));
+  const scopeText = (input.items ?? []).filter((i) => i.quantity > 0).map((i) => i.description).join("\n");
+  const background = /white|白底/i.test(scopeText) !== /styled|moody|造景/i.test(scopeText)
+    ? /white|白底/i.test(scopeText) ? "white" : "styled" : null;
+  const requestedConflict = mode === "shot_count" && /video|videograph|short film|錄影|短片|workshop|工作坊|體驗班/i.test(scopeText);
+  let matched = rows.filter((r) => {
+    if (invalidRequested || requestedConflict) return false;
+    if (mode === "shot_count" && background) {
+      const text = r.items.filter((i) => i.quantity > 0 && lineAmount(i) > 0 && !/retouch/i.test(i.description)).map((i) => i.description).join("\n");
+      if (background === "white" && (!/white|白底/i.test(text) || /styled|moody|造景/i.test(text))) return false;
+      if (background === "styled" && (!/styled|moody|造景/i.test(text) || /white|白底/i.test(text))) return false;
     }
-  } else {
-    if (durationPkg !== "unknown") {
-      const byPkg = matched.filter((r) => r.durationPackage === durationPkg);
-      if (byPkg.length >= MIN_BUCKET_SAMPLES) matched = byPkg;
-    }
-    if (targetHours && targetHours !== "unknown") {
-      const filtered = matched.filter(
-        (r) => r.features.hoursBucket === targetHours
-      );
-      if (filtered.length >= MIN_BUCKET_SAMPLES) matched = filtered;
-    }
-    if (targetCrew && targetCrew !== "unknown") {
-      const filtered = matched.filter(
-        (r) => r.features.crewBucket === targetCrew
-      );
-      if (filtered.length >= MIN_BUCKET_SAMPLES) matched = filtered;
-    }
+    if (mode === "shot_count") return !targetShots || targetShots === "unknown" || r.features.shotCountBucket === targetShots;
+    if (durationPkg !== "unknown" && r.durationPackage !== durationPkg) return false;
+    if (targetHours && targetHours !== "unknown" && r.features.hoursBucket !== targetHours) return false;
+    if (targetCrew && targetCrew !== "unknown" && r.features.crewBucket !== targetCrew) return false;
+    return true;
+  });
+  const structuredMatched = matched.filter((r) => mode === "shot_count"
+    ? r.hasStructuredShotCount : mode === "time_crew" ? r.hasStructuredHours && r.hasStructuredCrew : true);
+  const baselineInput = { serviceType: input.serviceType, hours: input.hours, crewSize: input.crewSize,
+    shotCount: input.shotCount, items: input.items };
+  let baseline = invalidRequested || requestedConflict ? null : getBaselinePrice(baselineInput);
+  // The shared baseline prices primary photography only; a paid separate retouch
+  // line changes our learned photographer+retouch scope and cannot be calibrated.
+  const hasSeparateRetouch = (items: Array<{ description: string; quantity: number; amount?: number | string | null; unitPrice?: number | string | null }>) =>
+    items.some((i) => i.quantity > 0 && /retouch|修圖|修图/i.test(i.description) &&
+      !/retouch(?:ing)?\s*(?:is\s*)?included|included\s*retouch(?:ing)?/i.test(i.description) &&
+      (i.amount == null ? i.unitPrice == null || Number(i.unitPrice) > 0 : Number(i.amount) > 0));
+  if (hasSeparateRetouch(input.items ?? [])) baseline = null;
+  const ownBaselines = new Map<number, NonNullable<ReturnType<typeof getBaselinePrice>>>();
+  if (baseline) {
+    matched = matched.filter((r) => {
+      if (!r.hasStructuredShotCount && mode === "shot_count") return false;
+      if (mode === "time_crew" && !(r.hasStructuredHours && r.hasStructuredCrew)) return false;
+      if (hasSeparateRetouch(r.items)) return false;
+      const own = getBaselinePrice({ serviceType: r.serviceType,
+        shotCount: mode === "shot_count" ? r.features.shotCount : null,
+        hours: mode === "time_crew" ? r.features.hours : null,
+        crewSize: r.features.crew.headcount || null,
+        items: r.items.filter((i) => i.quantity > 0 && lineAmount(i) > 0) });
+      if (!own || own.kind !== baseline!.kind || !(own.mid > 0)) return false;
+      ownBaselines.set(r.id, own);
+      return true;
+    });
   }
-
-  const structuredMatched = matched.filter((r) => {
-    if (mode === "shot_count") return r.hasStructuredShotCount;
-    return (
-      (targetHours == null ||
-        targetHours === "unknown" ||
-        r.hasStructuredHours) &&
-      (targetCrew == null || targetCrew === "unknown" || r.hasStructuredCrew)
-    );
-  });
-  // Confidence / show gate stays on fundamentals slice (hours/crew/shots).
-  const fundamentalsRows =
-    structuredMatched.length >= MIN_BUCKET_SAMPLES ? structuredMatched : matched;
-
-  const platformPick = resolvePlatformSuggestRows({
-    matchedAccepted: fundamentalsRows,
-    leadSource: input.leadSource,
-  });
+  const value = (r: PricingLearningQuoteRow) => baseline ? r.total / ownBaselines.get(r.id)!.mid : r.total;
+  const retained = (list: PricingLearningQuoteRow[]) => {
+    let kept = retainPricingRows(list, value);
+    if (!baseline) return kept;
+    const median = (a: number[]) => a.length % 2 ? a[Math.floor(a.length / 2)] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
+    while (kept.length >= 8) {
+      const sorted = kept.map(value).sort((a, b) => a - b);
+      const center = median(sorted);
+      const mad = median(sorted.map((r) => Math.abs(r - center)).sort((a, b) => a - b));
+      const tolerance = Math.max(3 * 1.4826 * mad, center * 0.1);
+      const next = kept.filter((r) => Math.abs(value(r) - center) <= tolerance);
+      if (next.length === kept.length) break;
+      kept = next;
+    }
+    return kept;
+  };
+  const platformPick = resolvePlatformSuggestRows({ matchedAccepted: matched, leadSource: input.leadSource,
+    retainRows: retained });
   const useRows = platformPick.rows;
-
-  const summary = summarizeTotals(useRows.map((r) => r.total));
-  const weightedMid = timeWeightedMedian(
-    useRows.map((r) => ({ value: r.total, at: r.shootingDate || r.createdAt }))
-  );
-
-  const perHourVals = useRows
-    .map((r) => r.features.pricePerHour)
-    .filter((n): n is number => n != null && n > 0);
-  const perHour = summarizeTotals(perHourVals);
-  const hoursHint =
-    input.hours != null && input.hours > 0 && perHour.count >= MIN_BUCKET_SAMPLES
-      ? Math.round(perHour.p50 * input.hours)
-      : null;
-
-  const perShotVals = useRows
-    .map((r) => r.features.pricePerShot)
-    .filter((n): n is number => n != null && n > 0);
-  const perShot = summarizeTotals(perShotVals);
-  const shotsHint =
-    input.shotCount != null &&
-    input.shotCount > 0 &&
-    perShot.count >= MIN_BUCKET_SAMPLES
-      ? Math.round(perShot.p50 * input.shotCount)
-      : null;
-
-  // Mid/packages come only from accepted history in the chosen scope — no soft ×factor.
-  const mid = weightedMid ?? summary.p50;
-  const low = summary.p25;
-  const high = summary.p75;
-
-  // Trust uses fundamentals sample size so platform filter doesn't hide suggestions.
-  const fundamentalsSummary = summarizeTotals(
-    fundamentalsRows.map((r) => r.total)
-  );
-  const structuredInFundamentals = fundamentalsRows.filter((r) => {
-    if (mode === "shot_count") return r.hasStructuredShotCount;
-    return r.hasStructuredHours && r.hasStructuredCrew;
-  }).length;
-
-  const trust = evaluateSuggestConfidence({
-    acceptedCount: fundamentalsSummary.count,
-    structuredCount: structuredInFundamentals,
-  });
-
+  // Selected row identities define ALL statistics and gates. Do not re-trim an
+  // auxiliary unit-price array and accidentally change its support set.
+  const totals = useRows.map((r) => baseline ? value(r) * baseline.mid : r.total);
+  const summary = summarizeTotals(totals, { trim: false });
+  const weightedMid = timeWeightedMedian(useRows.map((r, i) => ({ value: totals[i],
+    at: r.shootingDate || r.createdAt })), asOf, { trim: false });
+  const perHour = summarizeTotals(useRows.map((r) => r.features.pricePerHour ?? 0), { trim: false });
+  const perShot = summarizeTotals(useRows.map((r) => r.features.pricePerShot ?? 0), { trim: false });
+  const hoursHint = input.hours != null && input.hours > 0 && perHour.count >= MIN_BUCKET_SAMPLES
+    ? Math.round(perHour.p50 * input.hours) : null;
+  const shotsHint = input.shotCount != null && input.shotCount > 0 && perShot.count >= MIN_BUCKET_SAMPLES
+    ? Math.round(perShot.p50 * input.shotCount) : null;
+  const calibration = baseline ? calibrateBaseline(baseline.mid, useRows.map(value)) : null;
+  const learnedCorrection = baseline != null && useRows.length >= SUGGEST_TRUST.MIN_SHOW_ACCEPTED &&
+    (calibration?.sampleSize ?? 0) >= SUGGEST_TRUST.MIN_SHOW_ACCEPTED;
+  const fixedOnly = baseline != null && !learnedCorrection;
+  const mid = baseline ? Math.round(fixedOnly ? baseline.mid : calibration!.mid)
+    : Math.max(summary.p25, Math.min(summary.p75, weightedMid ?? summary.p50));
+  // A baseline has an explicit range including the fixed/calibrated mid; legacy
+  // history uses P25/P75 and a clamped median from exactly those retained rows.
+  const low = baseline ? fixedOnly ? mid : Math.min(summary.p25, mid) : summary.p25;
+  const high = baseline ? fixedOnly ? mid : Math.max(summary.p75, mid) : summary.p75;
+  const structuredInFundamentals = useRows.filter((r) => mode === "shot_count"
+    ? r.hasStructuredShotCount : mode === "time_crew" ? r.hasStructuredHours && r.hasStructuredCrew : true).length;
+  const learnedTrust = evaluateSuggestConfidence({ acceptedCount: useRows.length, structuredCount: structuredInFundamentals });
+  const trust = fixedOnly ? fixedBaselineConfidence(learnedTrust) : learnedTrust;
   const standardNote =
     platformPick.scope === "exact"
       ? `對齊「${platformPick.leadSource}」已接受成交中位`
@@ -986,8 +1088,8 @@ export async function suggestPriceFromLearning(input: {
         : "對齊整體已接受成交中位（平台樣本未夠）";
 
   const packages =
-    trust.showSuggestion &&
-    fundamentalsSummary.count >= SUGGEST_TRUST.MIN_SHOW_ACCEPTED
+    trust.showSuggestion && !fixedOnly &&
+    useRows.length >= SUGGEST_TRUST.MIN_SHOW_ACCEPTED
       ? {
           essential: {
             label: "Essential（減範圍保質素）",
@@ -1074,10 +1176,14 @@ export async function suggestPriceFromLearning(input: {
       leadBudgetTier: platformPick.tier,
       platformScope: platformPick.scope,
     },
-    sampleCount: fundamentalsSummary.count,
+    sampleCount: useRows.length,
+    sampleQuoteIds: useRows.map((r) => r.id),
+    ruleVersion: PRICING_LEARNING_RULE_VERSION,
+    baseline,
+    correctionFactor: learnedCorrection ? calibration!.correctionFactor : 1,
     platformSampleCount: useRows.length,
     structuredCount: structuredInFundamentals,
-    preferredStructured: structuredMatched.length >= MIN_BUCKET_SAMPLES,
+    preferredStructured: structuredMatched.length === matched.length && matched.length > 0,
     confidence: trust.confidence,
     confidenceLabel: trust.label,
     confidenceShortLabel: trust.shortLabel,
@@ -1089,7 +1195,7 @@ export async function suggestPriceFromLearning(input: {
             low,
             mid,
             high,
-            avg: summary.avg,
+            avg: fixedOnly ? mid : summary.avg,
             fromPerHour: hoursHint,
             fromPerShot: shotsHint,
           }
@@ -1104,7 +1210,7 @@ export async function suggestPriceFromLearning(input: {
       leadSource: platformPick.leadSource,
       tier: platformPick.tier,
       scope: platformPick.scope,
-      platformAcceptedCount: platformPick.platformAcceptedCount,
+      platformAcceptedCount: platformPick.scope === "global" ? platformPick.platformAcceptedCount : useRows.length,
       softFactor: 1,
       note: platformPick.note,
     },
@@ -1112,8 +1218,8 @@ export async function suggestPriceFromLearning(input: {
       "唔好為成交砍穿成本底線；客人嫌貴優先出 Essential（減範圍），唔係減質素時薪。",
     note: trust.showSuggestion
       ? `${trust.note}${
-          fundamentalsRows.length < rows.length
-            ? ` 已按${mode === "shot_count" ? "張數" : "時長／時數／人手"}篩選至 ${fundamentalsRows.length} / ${rows.length} 筆。`
+          useRows.length < rows.length
+            ? ` 已按${mode === "shot_count" ? "張數" : "時長／時數／人手"}、平台與可靠性篩選至 ${useRows.length} / ${rows.length} 筆。`
             : ""
         } ${platformPick.note}`
       : trust.note,
@@ -1135,9 +1241,14 @@ export async function suggestPriceFromLearning(input: {
     /** Only items with a usable suggested unit price (no insufficient-data rows). */
     itemSuggestions: buildItemPriceSuggestions({
       items: input.items ?? [],
-      history: allRows.map((r) => ({
-        status: r.status,
-        items: r.items,
+      allowLearned: !fixedOnly && isLearningReadyForAutoDraft(trust.confidence),
+      history: useRows.map((r) => ({
+        id: r.id, status: r.status,
+        items: r.items.map((item) => {
+          const full = r.items.reduce((sum, line) => sum + Math.max(0, lineAmount(line)), 0);
+          const netFactor = full > 0 ? Math.max(0, r.quoteTotal / full) : 0;
+          return { ...item, amount: lineAmount(item) * netFactor };
+        }),
       })),
     }),
   };
@@ -1190,6 +1301,9 @@ export async function backfillStructuredShootFields(opts?: {
     .select({
       id: quotes.id,
       quoteNumber: quotes.quoteNumber,
+      createdAt: quotes.createdAt,
+      shootingDate: quotes.shootingDate,
+      updatedAt: quotes.updatedAt,
       status: quotes.status,
       serviceType: quotes.serviceType,
       team: quotes.team,
@@ -1202,6 +1316,14 @@ export async function backfillStructuredShootFields(opts?: {
       crewAssistants: quotes.crewAssistants,
       crewVideographers: quotes.crewVideographers,
       crewOthers: quotes.crewOthers,
+      crewLightingTechnicians: quotes.crewLightingTechnicians,
+      crewLightingAssistants: quotes.crewLightingAssistants,
+      crewSoundRecordists: quotes.crewSoundRecordists,
+      crewSoundAssistants: quotes.crewSoundAssistants,
+      crewCameraAssistants: quotes.crewCameraAssistants,
+      crewDirectors: quotes.crewDirectors,
+      crewAssistantDirectors: quotes.crewAssistantDirectors,
+      crewSetAssistants: quotes.crewSetAssistants,
     })
     .from(quotes)
     .where(
@@ -1225,7 +1347,15 @@ export async function backfillStructuredShootFields(opts?: {
             eq(quotes.crewPhotographers, 0),
             eq(quotes.crewAssistants, 0),
             eq(quotes.crewVideographers, 0),
-            eq(quotes.crewOthers, 0)
+            eq(quotes.crewOthers, 0),
+            eq(quotes.crewLightingTechnicians, 0),
+            eq(quotes.crewLightingAssistants, 0),
+            eq(quotes.crewSoundRecordists, 0),
+            eq(quotes.crewSoundAssistants, 0),
+            eq(quotes.crewCameraAssistants, 0),
+            eq(quotes.crewDirectors, 0),
+            eq(quotes.crewAssistantDirectors, 0),
+            eq(quotes.crewSetAssistants, 0)
           )
         )
       )
@@ -1276,7 +1406,7 @@ export async function backfillStructuredShootFields(opts?: {
   };
 
   for (const q of candidates) {
-    if (!isPricingLearningQuoteNumber(q.quoteNumber)) continue;
+    if (!isPricingLearningQuoteNumber(q.quoteNumber) || pricingLearningTemporalReasons(q).length > 0) continue;
     const mode = quotePricingMode(q.serviceType);
     if (mode === "design" || !isPricingLearningServiceType(q.serviceType)) {
       skippedDesign += 1;
@@ -1285,6 +1415,7 @@ export async function backfillStructuredShootFields(opts?: {
 
     const qItems = itemsByQuote.get(q.id) ?? [];
     const itemText = qItems
+      .filter((i) => Number(i.quantity) > 0)
       .map((i) => i.description ?? "")
       .filter(Boolean)
       .join("\n");
@@ -1298,7 +1429,15 @@ export async function backfillStructuredShootFields(opts?: {
       (q.crewPhotographers ?? 0) +
       (q.crewAssistants ?? 0) +
       (q.crewVideographers ?? 0) +
-      (q.crewOthers ?? 0);
+      (q.crewOthers ?? 0) +
+      (q.crewLightingTechnicians ?? 0) +
+      (q.crewLightingAssistants ?? 0) +
+      (q.crewSoundRecordists ?? 0) +
+      (q.crewSoundAssistants ?? 0) +
+      (q.crewCameraAssistants ?? 0) +
+      (q.crewDirectors ?? 0) +
+      (q.crewAssistantDirectors ?? 0) +
+      (q.crewSetAssistants ?? 0);
     const needCrew = existingCrew <= 0;
     const needDuration = !(q.durationPackage ?? "").trim();
 
@@ -1319,13 +1458,22 @@ export async function backfillStructuredShootFields(opts?: {
       crewAssistants: number;
       crewVideographers: number;
       crewOthers: number;
+      crewLightingTechnicians: number;
+      crewLightingAssistants: number;
+      crewSoundRecordists: number;
+      crewSoundAssistants: number;
+      crewCameraAssistants: number;
+      crewDirectors: number;
+      crewAssistantDirectors: number;
+      crewSetAssistants: number;
       team: string;
     }> = {};
     const fields: string[] = [];
 
     if (mode === "shot_count") {
       if (needShots) {
-        const shots =
+        const paid = paidPhotographyQuantity(qItems);
+        const shots = paid.ambiguous ? null : paid.quantity ??
           extractShotCountFromText(itemText) ??
           extractShotCountFromText(q.notes ?? "") ??
           extractShotCountFromText(blob);
@@ -1357,6 +1505,14 @@ export async function backfillStructuredShootFields(opts?: {
           patch.crewAssistants = crew.assistants;
           patch.crewVideographers = crew.videographers;
           patch.crewOthers = crew.others;
+          patch.crewLightingTechnicians = crew.lightingTechnicians;
+          patch.crewLightingAssistants = crew.lightingAssistants;
+          patch.crewSoundRecordists = crew.soundRecordists;
+          patch.crewSoundAssistants = crew.soundAssistants;
+          patch.crewCameraAssistants = crew.cameraAssistants;
+          patch.crewDirectors = crew.directors;
+          patch.crewAssistantDirectors = crew.assistantDirectors;
+          patch.crewSetAssistants = crew.setAssistants;
           fields.push("crew");
           if (!q.team?.trim()) {
             const label = formatTeamFromStructured({
@@ -1364,6 +1520,14 @@ export async function backfillStructuredShootFields(opts?: {
               assistants: patch.crewAssistants ?? 0,
               videographers: patch.crewVideographers ?? 0,
               others: patch.crewOthers ?? 0,
+              lightingTechnicians: patch.crewLightingTechnicians ?? 0,
+              lightingAssistants: patch.crewLightingAssistants ?? 0,
+              soundRecordists: patch.crewSoundRecordists ?? 0,
+              soundAssistants: patch.crewSoundAssistants ?? 0,
+              cameraAssistants: patch.crewCameraAssistants ?? 0,
+              directors: patch.crewDirectors ?? 0,
+              assistantDirectors: patch.crewAssistantDirectors ?? 0,
+              setAssistants: patch.crewSetAssistants ?? 0,
             });
             if (label) patch.team = label.slice(0, 128);
           }

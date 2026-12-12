@@ -45,3 +45,11 @@ export const SERVICE_LABELS_EN: Record<string, string> = {
   kol_mi: "KOL / Micro Film",
   other: "Other Services",
 };
+
+/** Display label for quote-facing UI and documents. */
+export function getServiceLabelBilingual(serviceType: string | null | undefined): string {
+  const key = serviceType ?? "";
+  const zh = SERVICE_LABELS[key] ?? key;
+  const en = SERVICE_LABELS_EN[key];
+  return en && zh !== key ? `${zh} / ${en}` : zh;
+}

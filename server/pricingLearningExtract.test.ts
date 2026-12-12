@@ -47,9 +47,9 @@ describe("extractCrewHighConfidence", () => {
 });
 
 describe("extractHoursFromText", () => {
-  it("parses Chinese hours and sums multiple blocks", () => {
+  it("parses Chinese shoot hours without adding post-production", () => {
     expect(extractHoursFromText("產品拍攝 4小時")).toBe(4);
-    expect(extractHoursFromText("拍攝 3小時 + 後期 1小時")).toBe(4);
+    expect(extractHoursFromText("拍攝 3小時 + 後期 1小時")).toBe(3);
   });
 
   it("parses half/full day", () => {
@@ -86,6 +86,19 @@ describe("extractCrewFromText", () => {
   it("parses Team 1P / Team 2P line items", () => {
     expect(extractCrewFromText("Team 1P").headcount).toBe(1);
     expect(extractCrewFromText("Team 2P").headcount).toBe(2);
+  });
+
+  it("parses the expanded production crew roles without losing headcount", () => {
+    const c = extractCrewFromText("燈光師×1 + 燈光助理×1 + 收音師×1 + 收音助理×1 + 攝錄助理×1 + 導演×1 + 輔導演×1 + 場務助理×1");
+    expect(c.lightingTechnicians).toBe(1);
+    expect(c.lightingAssistants).toBe(1);
+    expect(c.soundRecordists).toBe(1);
+    expect(c.soundAssistants).toBe(1);
+    expect(c.cameraAssistants).toBe(1);
+    expect(c.directors).toBe(1);
+    expect(c.assistantDirectors).toBe(1);
+    expect(c.setAssistants).toBe(1);
+    expect(c.headcount).toBe(8);
   });
 });
 

@@ -84,14 +84,17 @@ export function syncInquiryPricingFromItems(parsed: Record<string, unknown>): vo
   const items = parsed.suggestedItems;
   if (!Array.isArray(items) || items.length === 0) return;
   const total = items.reduce((sum: number, item: unknown) => {
-    const row = item as { quantity?: unknown; unitPrice?: unknown };
-    return sum + (Number(row.quantity) || 1) * (Number(row.unitPrice) || 0);
+    const row = item as { quantity?: unknown; unitPrice?: unknown; amount?: unknown; waived?: unknown };
+    const quantity = row.quantity == null ? 1 : Number(row.quantity);
+    const unitPrice = row.unitPrice == null ? 0 : Number(row.unitPrice);
+    if (!Number.isFinite(quantity) || !Number.isFinite(unitPrice) || quantity < 0 || unitPrice < 0) return sum;
+    if (row.waived === true || (row.amount != null && Number(row.amount) === 0)) return sum;
+    return sum + quantity * unitPrice;
   }, 0);
-  if (total <= 0) return;
-  const mid = Math.round(total);
+  const mid = total;
   parsed.pricingMid = mid;
-  parsed.pricingLow = Math.round((mid * 0.7) / 100) * 100;
-  parsed.pricingHigh = Math.round((mid * 1.35) / 100) * 100;
+  parsed.pricingLow = Math.min(mid, Math.round((mid * 0.7) / 100) * 100);
+  parsed.pricingHigh = Math.max(mid, Math.round((mid * 1.35) / 100) * 100);
 }
 
 /** Prompt snippet for email inquiry billing rules. */

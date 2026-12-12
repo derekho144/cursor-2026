@@ -8,12 +8,6 @@ import {
   getEmailInquiries,
   getEmailInquiryById,
   getEmailInquiryByMessageId,
-  getHistoricalPricingByServiceType,
-  getFrequentItemsByServiceType,
-  getWinRateByPriceTier,
-  getClientQuoteHistory,
-  getTimeWeightedHistoricalPricing,
-  getDeviationCorrectionFactor,
   getQuoteById,
   updateEmailInquiry,
   updateQuote,
@@ -28,7 +22,7 @@ import { freehunterJobs, emailInquiries } from "../../drizzle/schema";
 import { eq, like, or, and, desc } from "drizzle-orm";
 import { resolveQuoteLeadSource } from "../_core/leadSource";
 import { appBaseUrl, buildWaTrackUrl, waTrackAnchor } from "../_core/waTracking";
-import { CREW_BILLING_RULES, detectCrewHighValue } from "../inquiryCrewHighValue";
+import { detectCrewHighValue } from "../inquiryCrewHighValue";
 import {
   isLikelySupplierOrOutboundReply,
   resolveInquiryClientName,
@@ -37,7 +31,8 @@ import {
   evaluateInquiryDraftReadiness,
   formatInquiryDraftNotes,
 } from "../../shared/inquiryDraftReadiness";
-import { getLearningAutoDraftGate } from "../pricingLearning";
+import { getLearningAutoDraftGate, suggestPriceFromLearning } from "../pricingLearning";
+import { pricingRulesDescription } from "../../shared/pricingEngine";
 import {
   extractTextFromEmailAttachments,
   mergeEmailBodyWithPdfText,
@@ -51,7 +46,7 @@ import {
   refineInquiryParseWithExtractors,
   resolveInquiryCrewCounts,
 } from "../inquiryParseRefine";
-import { buildInquiryQuoteItems } from "../inquiryQuoteItems";
+import { applyInquiryBaselineCorrection, buildInquiryQuoteItems, prepareInquiryBaseline } from "../inquiryQuoteItems";
 import {
   applyAttachmentUnderstandingToParsed,
   resolveAttachmentUnderstanding,
@@ -663,127 +658,8 @@ function isFreehunterEmail(fromEmail: string, htmlBody?: string): boolean {
 }
 
 
-// ─── HK Market Reference Pricing (fallback when no historical data) ─────────
-const HK_MARKET_PRICING: Record<string, { low: number; mid: number; high: number; note?: string; items: Array<{desc: string; unitPrice: number}> }> = {
-  // 2026 HK Market Reference (Sources: freelance.com.hk, jdstudiohk.com, hellotoby.com, freehunter.hk)
-  corporate_event: {
-    low: 2800, mid: 5600, high: 10000,
-    note: "BILLING: per hour HK$700-1,000. Corporate events HK$1,000/hr; personal events HK$700/hr. Retouching included. Transportation HK$320.",
-    items: [
-      {desc:"Event Photography (per hour)",unitPrice:800},
-      {desc:"Transportation Fee",unitPrice:320},
-    ]
-  },
-  product: {
-    low: 1300, mid: 3200, high: 7000,
-    note: "BILLING: per image - white bg HK$130, styled bg HK$200, custom designer bg +HK$2,000/bg. Retouching included. Volume discount applies.",
-    items: [
-      {desc:"Product Photography - White Background (per image)",unitPrice:130},
-      {desc:"Product Photography - Styled Background (per image)",unitPrice:200},
-      {desc:"Custom Designer Background Design (per background, optional)",unitPrice:2000},
-    ]
-  },
-  food_beverage: {
-    low: 1300, mid: 3000, high: 6000,
-    note: "BILLING: per image - white bg HK$130, styled bg HK$200, custom designer bg +HK$2,000/bg. Retouching included. Volume discount applies.",
-    items: [
-      {desc:"Food & Beverage Photography - White Background (per image)",unitPrice:130},
-      {desc:"Food & Beverage Photography - Styled Background (per image)",unitPrice:200},
-      {desc:"Custom Designer Background Design (per background, optional)",unitPrice:2000},
-    ]
-  },
-  jewelry: {
-    low: 1500, mid: 3000, high: 6000,
-    note: "BILLING: per image HK$300. Retouching included. Volume discount applies.",
-    items: [
-      {desc:"Jewelry Photography (per image, retouching included)",unitPrice:300},
-    ]
-  },
-  interior: {
-    low: 3320, mid: 5820, high: 10000,
-    note: "BILLING: per hour HK$1,000 (volume discount for more hours) + retouching HK$150/image. Transportation HK$320.",
-    items: [
-      {desc:"Interior Photography (per hour)",unitPrice:1000},
-      {desc:"Photo Retouching (per image)",unitPrice:150},
-      {desc:"Transportation Fee",unitPrice:320},
-    ]
-  },
-  video_production: {
-    low: 5000, mid: 14000, high: 35000,
-    note: "HK market 2026: social media short video HK$3,000-8,000; corporate video HK$12,000-35,000; full production with crew HK$20,000-50,000",
-    items: [
-      {desc:"Video Production (full day shoot)",unitPrice:9000},
-      {desc:"Post-Production (Editing, Color Grading, Sound Mix)",unitPrice:4500},
-      {desc:"Motion Graphics / Title Cards",unitPrice:2000},
-      {desc:"Transportation Fee",unitPrice:320},
-    ]
-  },
-  ad_video: {
-    low: 8000, mid: 20000, high: 50000,
-    note: "HK market 2026: commercial ad video HK$15,000-50,000+; social media ad HK$8,000-20,000",
-    items: [
-      {desc:"Commercial Video Production (1 day)",unitPrice:12000},
-      {desc:"Post-Production & Color Grading",unitPrice:6000},
-      {desc:"Motion Graphics & VFX",unitPrice:4000},
-      {desc:"Transportation & Equipment",unitPrice:500},
-    ]
-  },
-  portrait: {
-    low: 2000, mid: 4500, high: 8000,
-    note: "BILLING: per hour HK$1,000 (volume discount for more hours) + retouching HK$150/image. Transportation HK$320.",
-    items: [
-      {desc:"Portrait Photography (per hour)",unitPrice:1000},
-      {desc:"Photo Retouching (per image)",unitPrice:150},
-      {desc:"Transportation Fee",unitPrice:320},
-    ]
-  },
-  drone: {
-    low: 3000, mid: 6500, high: 13000,
-    note: "BILLING: per hour HK$2,000-3,500. HK market 2026: drone photography/video HK$3,000-6,500 per session; requires CAD permit",
-    items: [
-      {desc:"Drone Photography / Aerial Videography (2 hrs)",unitPrice:5000},
-      {desc:"Post-Processing & Video Edit",unitPrice:1500},
-    ]
-  },
-  menu_design: {
-    low: 3000, mid: 6000, high: 12000,
-    note: "BILLING: per dish HK$250-350 + design flat HK$2,000-4,000. HK market 2026: menu photography + design HK$3,000-12,000 depending on item count",
-    items: [
-      {desc:"Menu Item Photography (per dish)",unitPrice:300},
-      {desc:"Menu Layout Design",unitPrice:2500},
-      {desc:"Photo Retouching",unitPrice:1000},
-    ]
-  },
-  graphic_design: {
-    low: 2000, mid: 5000, high: 15000,
-    note: "HK market 2026: freelance graphic design HK$200-600/hr; project-based HK$3,000-80,000",
-    items: [
-      {desc:"Graphic Design (project)",unitPrice:4000},
-      {desc:"Revision Rounds",unitPrice:500},
-    ]
-  },
-  kol_mi: {
-    low: 4000, mid: 9000, high: 20000,
-    note: "HK market 2026: KOL/MI content creation HK$5,000-12,000 per campaign; full-day shoot with video HK$8,000-20,000; includes Reels/TikTok/IG format",
-    items: [
-      {desc:"KOL/MI Content Creation (Photo + Video for Social Media)",unitPrice:7000},
-      {desc:"Post-Production & Editing (Reels/TikTok/IG format)",unitPrice:2000},
-      {desc:"Transportation Fee",unitPrice:320},
-    ]
-  },
-  other: {
-    low: 2500, mid: 6000, high: 12000,
-    note: "HK market 2026: general commercial photography HK$2,500+; video production HK$5,000-50,000",
-    items: [
-      {desc:"Photography / Videography Service",unitPrice:4500},
-      {desc:"Post-Processing & Editing",unitPrice:1500},
-      {desc:"Transportation Fee",unitPrice:320},
-    ]
-  },
-};
-
 // ─── AI parse inquiry email ────────────────────────────────────────
-async function parseInquiryWithAI(subject: string, body: string, fromEmail?: string) {
+async function parseInquiryWithAI(subject: string, body: string, fromEmail?: string, pricingContext?: { asOf?: Date; leadSource?: string }) {
   // Step 1: 快速解析服務類型（用於查詢歷史數據）— 用較長文本，唔好只睇前 300 字
   const classifyText = buildInquiryClassifyText(subject, body);
   const keywordHint = hintServiceTypeFromText(`${subject}\n${body}`);
@@ -812,268 +688,10 @@ ${classifyText}`;
     }
   } catch {}
 
-  // Step 2: 查詢歷史成交數據（並行查詢所有四種 context）
-  const [historicalData, frequentItems, winRateData, timeWeightedData, deviationFactor] = await Promise.all([
-    getHistoricalPricingByServiceType(detectedServiceType).catch(() => null),
-    getFrequentItemsByServiceType(detectedServiceType).catch(() => []),
-    getWinRateByPriceTier(detectedServiceType).catch(() => null),
-    getTimeWeightedHistoricalPricing(detectedServiceType).catch(() => null),
-    getDeviationCorrectionFactor(detectedServiceType).catch(() => null),
-  ]);
-  const marketRef = HK_MARKET_PRICING[detectedServiceType] ?? HK_MARKET_PRICING["other"];
-
-  // 建立定價參考資訊注入 prompt（四種 context 合併）
-  let pricingContext = "";
-  if (historicalData && historicalData.count >= 3) {
-    // A: 時間加權定價（D）優先於普通歷史平均
-    const avgToUse = timeWeightedData ? timeWeightedData.weightedAvg : historicalData.avgTotal;
-    const p25ToUse = timeWeightedData ? timeWeightedData.p25 : historicalData.p25;
-    const p75ToUse = timeWeightedData ? timeWeightedData.p75 : historicalData.p75;
-    const timeNote = timeWeightedData?.note ?? "";
-
-    pricingContext = `
-=== JD STUDIO HK HISTORICAL PRICING DATA — FOR VALIDATION ONLY (${historicalData.count} accepted quotes for ${detectedServiceType}) ===
-ROLE: This data validates your final total — it does NOT set unit prices. Always use TIERED PRICING rules to calculate unit prices first.
-- Time-weighted average accepted total (recent 3 months count double): HKD ${avgToUse}${timeNote ? ` [${timeNote}]` : ""}
-- Accepted total range: HKD ${historicalData.minTotal} – ${historicalData.maxTotal}
-- Conservative (P25): HKD ${p25ToUse} | Aggressive (P75): HKD ${p75ToUse}
-- Recent accepted quotes (item descriptions are naming references ONLY — do NOT copy unit prices to override tiered rates):
-${historicalData.recentQuotes.slice(0, 5).map((q, i) => `  Quote ${i+1}: HKD ${q.total} | Items: ${q.items.map(it => `${it.description} x${it.quantity} @${it.unitPrice}`).join(", ")}`).join("\n")}
-VALIDATION RULE:
-- After calculating pricingMid from tiered pricing, check if it falls within HKD ${p25ToUse} – ${p75ToUse}.
-- If pricingMid is more than 30% outside this range, add a note in the "notes" field explaining why (e.g. "Larger order than historical average — volume discount applied").
-- Do NOT adjust unit prices to force the total into the historical range. Tiered pricing is the source of truth for unit prices.
-`;
-  } else {
-    pricingContext = `
-=== HONG KONG MARKET REFERENCE PRICING (no sufficient historical data yet) ===
-- LOW tier: HKD ${marketRef.low} | MID tier: HKD ${marketRef.mid} | HIGH tier: HKD ${marketRef.high}
-- Reference items: ${marketRef.items.map(i => `${i.desc} ~HKD ${i.unitPrice}`).join(", ")}
-`;
-  }
-
-  // B: Win-rate context（成交率分析）
-  if (winRateData) {
-    pricingContext += `
-=== WIN RATE ANALYSIS (${winRateData.totalQuotes} total quotes, ${winRateData.overallWinRate}% overall win rate) ===
-- Low tier (≤HKD ${winRateData.lowTier.maxPrice}): ${winRateData.lowTier.winRate}% win rate (${winRateData.lowTier.count} quotes)
-- Mid tier (HKD ${winRateData.midTier.minPrice}–${winRateData.midTier.maxPrice}): ${winRateData.midTier.winRate}% win rate (${winRateData.midTier.count} quotes)
-- High tier (>HKD ${winRateData.highTier.minPrice}): ${winRateData.highTier.winRate}% win rate (${winRateData.highTier.count} quotes)
-IMPORTANT: Prefer the price tier with the highest win rate unless the inquiry signals premium budget.
-`;
-  }
-
-  // E: Deviation correction factor context
-  if (deviationFactor && deviationFactor.correctionFactor !== 1.0) {
-    const dir = deviationFactor.avgDeviation > 0 ? "UNDERESTIMATING" : "OVERESTIMATING";
-    pricingContext += `
-=== AI SELF-CORRECTION FACTOR (${deviationFactor.confidence} confidence, ${deviationFactor.sampleCount} samples) ===
-- Historical bias: AI has been ${dir} by ${Math.abs(deviationFactor.avgDeviation)}% on average for ${detectedServiceType}
-- Correction factor: ${deviationFactor.correctionFactor}x (applied automatically to pricingMid)
-- Note: ${deviationFactor.note}
-INSTRUCTION: The pricingMid you output will be multiplied by ${deviationFactor.correctionFactor} automatically. Account for this in your item-level pricing.
-`;
-  }
-  // A: Item-level frequency context（最常用項目）
-  if (frequentItems && frequentItems.length > 0) {
-    pricingContext += `
-=== MOST FREQUENTLY USED ITEMS IN ACCEPTED QUOTES (use for item naming reference only) ===
-${frequentItems.map(item => `- "${item.description}": historical avg HKD ${item.avgUnitPrice} (range ${item.minUnitPrice}–${item.maxUnitPrice}), used ${item.usageCount}x`).join("\n")}
-INSTRUCTION: Use these exact item descriptions for naming consistency. However, for unit prices, ALWAYS apply the TIERED PRICING rules based on quantity — do NOT blindly copy the historical avg unit price if the quantity falls in a different tier.
-`;
-  }
-
-  // C: Client history context（客戶歷史記憶）
-  if (fromEmail) {
-    const clientHistory = await getClientQuoteHistory(fromEmail).catch(() => null);
-    if (clientHistory) {
-      pricingContext += `
-=== RETURNING CLIENT HISTORY (${clientHistory.totalAccepted} previous accepted quotes) ===
-- Client email: ${clientHistory.email}
-- Average accepted total: HKD ${clientHistory.avgTotal}
-- Previous accepted quotes:
-${clientHistory.recentQuotes.map((q, i) => `  Quote ${i+1}: HKD ${q.total} (${q.serviceType}) | Items: ${q.items.map(it => `${it.description} x${it.quantity} @${it.unitPrice}`).join(", ")}`).join("\n")}
-IMPORTANT: This is a returning client. Use their previous accepted prices as the primary reference.
-`;
-    }
-  }
-
-  // Per-service billing rules: tells AI HOW to calculate quantity x unitPrice
-  const BILLING_RULES = `
-=== BILLING RULES BY SERVICE TYPE (CRITICAL - read before building suggestedItems) ===
-Each service type has a specific billing unit. Extract the relevant quantity from the email and use it.
-If the email does NOT mention a quantity, use the DEFAULT VALUE shown and note the assumption in the item description.
-
-product photography
-  - Main item: "Product Photography" - billed PER IMAGE. Extract number of images/products/SKUs from email. Default: 20 images.
-  - White background: HKD 130/image. Styled background: HKD 200/image. Custom designer background: +HKD 2,000 per background (optional add-on).
-  - Retouching is INCLUDED in the per-image price. Do NOT add a separate retouching line item.
-  - Volume discount: the more images, the lower the per-image rate. For large orders (50+ images) use HKD 110-120/image for white bg.
-  - Example (20 white bg): 20 x HKD 130 = HKD 2,600. Example (30 styled bg): 30 x HKD 200 = HKD 6,000.
-  - If client mentions both white bg and styled bg, split into two line items.
-
-food_beverage photography
-  - Main item: "Food & Beverage Photography" - billed PER IMAGE. Extract number of dishes/images from email. Default: 20 images.
-  - White background: HKD 130/image. Styled background: HKD 200/image. Custom designer background: +HKD 2,000 per background (optional add-on).
-  - Retouching is INCLUDED in the per-image price. Do NOT add a separate retouching line item.
-  - Volume discount applies for large orders.
-  - Example (15 white bg): 15 x HKD 130 = HKD 1,950. Example (20 styled bg): 20 x HKD 200 = HKD 4,000.
-
-jewelry photography
-  - Main item: "Jewelry Photography" - billed PER IMAGE. Extract number of jewelry pieces/images from email. Default: 10 images.
-  - unitPrice: HKD 300/image. Retouching is INCLUDED. Volume discount applies.
-  - Example: 20 pieces x HKD 300 = HKD 6,000.
-
-corporate_event photography
-  - Main item: "Event Photography" - billed PER HOUR. Extract event duration from email. Default: 5 hours (half-day) only if duration missing — then quantitySource must be "assumed".
-  - Corporate/commercial events: HKD 1,000/hr. Personal events (birthday, wedding, etc.): HKD 700/hr.
-  - Half-day ≈ 4–5 hours; full-day ≈ 6–10 hours. Set durationPackage accordingly.
-  - Retouching is INCLUDED, but ALWAYS add a separate zero-priced line: "Retouch (Post image editing included fine retouch of lighting, colour, sharpen, dust)" (quantity 1, unitPrice 0). Add "Transportation Fee" HKD 320 (fixed, always include).
-  - If videography also requested, add "Event Videography" per hour HKD 1,500-2,500 + "Video Editing" flat HKD 2,000-4,000.
-  - Example (corporate, 4 hrs): 4 x HKD 1,000 + included retouch HKD 0 + transport HKD 320 = HKD 4,320.
-  - Example (personal, 3 hrs): 3 x HKD 700 + included retouch HKD 0 + transport HKD 320 = HKD 2,420.
-
+  // LLM extracts semantic scope only. Prices and reliable corrections are server-owned.
+  const BILLING_RULES = `${pricingRulesDescription()}
 ${arwRawDeliveryBillingRulesText()}
-
-interior photography
-  - Main item: "Interior Photography" - billed PER HOUR. Extract hours or number of rooms from email. Default: 3 hours.
-  - unitPrice: HKD 1,000/hr. Volume discount: more hours = lower per-hour rate (e.g. 5+ hrs use HKD 900/hr).
-  - Add: "Photo Retouching" per image HKD 150. Extract number of final edited images. Default: 20 images.
-  - Add: "Transportation Fee" HKD 320 (fixed, always include).
-  - Example: 3 hrs x HKD 1,000 + retouching 20 x HKD 150 + transport HKD 320 = HKD 6,320.
-
-portrait photography
-  - Main item: "Portrait Photography" - billed PER HOUR. Extract session length from email. Default: 2 hours.
-  - unitPrice: HKD 1,000/hr. Volume discount: more hours = lower per-hour rate.
-  - Add: "Photo Retouching" per image HKD 150. Extract number of final edited images. Default: 10 images.
-  - Add: "Transportation Fee" HKD 320 (fixed, always include).
-  - Example: 2 hrs x HKD 1,000 + retouching 10 x HKD 150 + transport HKD 320 = HKD 3,820.
-
-drone photography/videography
-  - Main item: "Drone Photography / Aerial Videography" - billed PER HOUR. Extract flight duration. Default: 2 hours.
-  - unitPrice per hour: HKD 2,000-3,500
-  - Add: "Post-Processing & Video Edit" flat HKD 1,500-3,000. Add: "Transportation Fee" HKD 320 (fixed).
-  - Example: 2 hrs x HKD 2,500 + editing HKD 2,000 + transport HKD 320 = HKD 7,320.
-  - Aerial group photo / 航拍大合照: if brief asks for stills OR a dedicated aerial group shot (not only B-roll), add a separate line e.g. "Aerial Group Photo Capture & Retouch" (flat HKD 2,500-5,000 or per deliverable count if stated). Do NOT fold this into a single vague "drone package" line.
-
-video_production / ad_video / celebration film / 慶賀片 / 宣傳片 / TVC
-  - Prefer MULTIPLE line items mirroring the brief's deliverables — never one lump "Video Production" only.
-  - Typical split (include only what the brief asks for):
-      1) "Pre-Production (Script / Shot List / Coordination)" flat HKD 2,000-6,000
-      2) "On-site Video Crew / Filming" — PER DAY or PER HOUR (extract duration; default 1 full day = 8 hrs if missing → assumed)
-      3) "Drone / Aerial Capture" — separate if 航拍／無人機 mentioned (use drone rates above)
-      4) "Aerial / Large Group Photo" — separate if 大合照／group photo mentioned
-      5) "Post-Production (Edit / Colour / Sound)" flat or per cut HKD 4,000-15,000
-      6) "Motion Graphics / Titles / Subtitles" if requested
-      7) "Transportation Fee" HKD 320 (always when on-site)
-  - Example (celebration film + aerial group photo): Pre-prod + Full-day filming + Drone 2hrs + Aerial group photo + Post-prod + Transport — each its own suggestedItems row.
-  - If PDF lists runtime (e.g. 2–3 min), shots, locations, or number of interview cuts, put those numbers into item descriptions and assumptions[].
-
-menu_design (photography + design)
-  - Main item: "Menu Item Photography" - billed PER IMAGE. Extract number of menu items. Default: 20 images.
-  - White background: HKD 130/image. Styled background: HKD 200/image. Custom designer background: +HKD 2,000 per background (optional).
-  - Retouching INCLUDED. Add: "Menu Layout Design" flat HKD 2,000-4,000 if design work requested.
-  - Example: 30 dishes white bg x HKD 130 + design HKD 2,500 = HKD 6,400.
-
-artwork photography
-  - Main item: "Artwork Photography" - billed PER PIECE. Extract number of artworks. Default: 10 pieces.
-  - unitPrice per piece: HKD 400-700. Add: "Color Calibration & Retouching" per image HKD 200-350. Add: "Studio Setup" flat HKD 800-1,500.
-
-360_photography
-  - Main item: "360 Photography" - billed PER LOCATION/ROOM. Extract number of locations. Default: 5 locations.
-  - unitPrice per location: HKD 800-1,500. Add: "Virtual Tour Stitching & Hosting" flat HKD 1,500-3,000.
-
-RETOUCHING SUMMARY (CRITICAL):
-  - product, food_beverage, jewelry, corporate_event, party_family_event: retouching INCLUDED in the service price. ALWAYS show an explicit zero-priced included retouching line; never add a retouching charge for these services.
-  - interior, portrait: retouching is SEPARATE at HKD 150/image. ALWAYS add as a line item.
-
-IMPORTANT RULES FOR ALL SERVICE TYPES:
-1. ALWAYS extract quantity signals from the email: number of items/products/dishes/hours/rooms/pieces mentioned.
-2. If no quantity is mentioned: use the DEFAULT VALUE above ONLY for suggestedItems pricing estimates; set quantitySource="assumed"; list the assumption in assumptions[]; append "(assumed X - please confirm)" to the item description. CRITICAL: set structured shootHours=0 and shotCount=0 (do NOT copy the default into those fields — defaults are for pricing lines only).
-3. If quantity IS clearly stated in the email, set quantitySource="explicit" and fill shootHours / shotCount / durationPackage from that signal.
-4. Transportation Fee is ALWAYS HKD 320 (fixed). Never change this amount.
-5. pricingMid MUST equal the exact sum of (quantity x unitPrice) across all suggestedItems.
-6. pricingLow = pricingMid x 0.7 (rounded to nearest 100). pricingHigh = pricingMid x 1.35 (rounded to nearest 100).
-7. HISTORICAL DATA above is for VALIDATION only — do NOT override the tiered unit prices in this section with historical totals. Always apply the TIERED PRICING rules above to calculate unit prices based on quantity.
-8. Prefer accurate understanding over guessing. Put unclear fields in missingFields[]. Never invent a shooting date.
-9. Not every email has an attachment — that is normal. If the body says details are in an attachment (e.g. 詳見附件 / see attached) but there is NO "=== PDF ATTACHMENT TEXT ===" section below, set confidence to "medium" or "low", add "attachmentText" to missingFields, and do NOT invent shootHours / shotCount / durationPackage defaults as if the brief were complete.
-10. MULTI-DELIVERABLE BRIEFS (CRITICAL for RFPs / 邀請報價 PDFs): If the attachment lists 2+ distinct outputs (e.g. 慶賀片 + 航拍大合照, photo + video, interview + highlight reel), you MUST emit SEPARATE suggestedItems for EACH deliverable and for pre-prod / shoot / drone / stills / post when mentioned. Do NOT collapse into a single package line. Put a Traditional Chinese summary of each deliverable into notes (max 280 chars — prioritise deliverable list).
-11. When "=== PDF ATTACHMENT TEXT ===" is present, treat it as the PRIMARY scope document — extract durations, locations, crew, deliverable lengths, and shot lists from it even if the email body is only a short cover note.
-${CREW_BILLING_RULES}
-
-=== TIERED PRICING (VOLUME DISCOUNT) - APPLY THESE EXACT TIERS ===
-These tiers use PSYCHOLOGICAL PRICING principles: each tier boundary is set at a natural decision point where clients feel they are getting meaningful value. Use the EXACT unit prices below — do NOT interpolate.
-
-PRODUCT PHOTOGRAPHY (white background) — per image:
-  1–9 images:   HKD 130/image   (standard rate)
-  10–19 images: HKD 120/image   (8% off — "small batch" threshold)
-  20–49 images: HKD 110/image   (15% off — "medium batch" threshold)
-  50–99 images: HKD 100/image   (23% off — "large batch" threshold)
-  100+ images:  HKD 90/image    (31% off — "bulk" threshold, negotiate)
-
-PRODUCT PHOTOGRAPHY (styled background) — per image:
-  1–9 images:   HKD 200/image
-  10–19 images: HKD 185/image   (8% off)
-  20–49 images: HKD 170/image   (15% off)
-  50+ images:   HKD 155/image   (23% off)
-
-FOOD & BEVERAGE PHOTOGRAPHY (white background) — per dish/image:
-  1–9 images:   HKD 130/image
-  10–19 images: HKD 120/image
-  20–49 images: HKD 110/image
-  50+ images:   HKD 100/image
-
-FOOD & BEVERAGE PHOTOGRAPHY (styled background) — per dish/image:
-  1–9 images:   HKD 200/image
-  10–19 images: HKD 185/image
-  20–49 images: HKD 170/image
-  50+ images:   HKD 155/image
-
-JEWELRY PHOTOGRAPHY — per piece/image:
-  1–9 pieces:   HKD 300/piece
-  10–19 pieces: HKD 270/piece   (10% off)
-  20–29 pieces: HKD 250/piece   (17% off)
-  30–49 pieces: HKD 230/piece   (23% off)
-  50+ pieces:   HKD 210/piece   (30% off)
-
-INTERIOR PHOTOGRAPHY — per hour (shooting fee only):
-  1–2 hours:  HKD 1,000/hour   (standard)
-  3–4 hours:  HKD 950/hour     (5% off — "half-day" threshold)
-  5–7 hours:  HKD 900/hour     (10% off — "full-day" threshold)
-  8+ hours:   HKD 850/hour     (15% off — "full-day extended")
-  NOTE: Retouching (HKD 150/image) is ALWAYS a separate line item for interior photography.
-
-PORTRAIT PHOTOGRAPHY — per hour (shooting fee only):
-  1–2 hours:  HKD 1,000/hour   (standard)
-  3–4 hours:  HKD 950/hour     (5% off)
-  5+ hours:   HKD 900/hour     (10% off)
-  NOTE: Retouching (HKD 150/image) is ALWAYS a separate line item for portrait photography.
-
-EVENT PHOTOGRAPHY (corporate/commercial) — per hour:
-  1–2 hours:  HKD 1,000/hour   (standard)
-  3–5 hours:  HKD 950/hour     (5% off — "half-day event")
-  6–8 hours:  HKD 900/hour     (10% off — "full-day event")
-  9+ hours:   HKD 850/hour     (15% off — "multi-day/extended")
-
-EVENT PHOTOGRAPHY (personal: birthday, family, graduation, etc.) — per hour:
-  1–2 hours:  HKD 700/hour     (standard)
-  3–4 hours:  HKD 650/hour     (7% off)
-  5+ hours:   HKD 600/hour     (14% off)
-
-PHOTO RETOUCHING (interior & portrait only) — per image:
-  1–10 images:  HKD 150/image  (standard)
-  11–20 images: HKD 140/image  (7% off)
-  21–50 images: HKD 130/image  (13% off)
-  51+ images:   HKD 120/image  (20% off)
-
-PSYCHOLOGICAL PRICING RULES (CRITICAL — always apply):
-A. Use the TIER that matches the TOTAL quantity. Apply ONE consistent unit price across all images in that tier (not a blended rate).
-   Example: 25 white-bg product images → ALL 25 at HKD 110 = HKD 2,750 (NOT 9x130 + 10x120 + 6x110).
-B. When quantity is at a tier BOUNDARY (e.g. exactly 10, 20, 50), always use the LOWER (discounted) rate — this rewards the client for reaching the threshold.
-C. For large orders (50+ images), add a note in the description: "Volume rate applied" to signal the discount.
-D. Never apply volume discount to Transportation Fee (always fixed HKD 320).
-E. If client mentions a range (e.g. "about 20-30 products"), use the HIGHER end of the range for the tier calculation (gives client best value, increases conversion).
-`;
+Extract separate requested photography, video, post-production and add-on deliverables, not one lump package. Never invent a service, quantity, cost, date, background or crew. If quantity is missing, keep structured hours/shotCount zero and mark it unknown; do not guess a default. Use explicit white/styled background words in photography descriptions ONLY when the brief states them. Set photography unitPrice to a provisional positive marker (1); the deterministic server will replace eligible rates. Set included/waived rows to zero. Non-supported services and multi-scope/lump lines remain unpriced (zero), requiring manual quotation. Transportation is HKD 320. Retouch is included at zero for product/food/jewelry/events. Interior/portrait retouch extras must not invent quantities or costs. Do NOT calibrate prices or choose a price from historical totals. All pricing requires manual review.`;
 
   const prompt = `You are an assistant for JD Studio HK, a professional photography studio in Hong Kong.
 Analyze the following email inquiry and extract structured information for creating a quotation.
@@ -1083,8 +701,6 @@ Email Body:
 ${body}
 
 IMPORTANT: If the body contains a section "=== PDF ATTACHMENT TEXT ===", that text was extracted from PDF / Word / image attachments (text layer or OCR). It is usually MORE authoritative than the short email cover. Mine it for EVERY deliverable, duration, location, crew size, and quantity. Prefer attachment numbers over body when they conflict. Build detailed suggestedItems from the PDF scope — not a single vague package.
-
-${pricingContext}
 
 ${BILLING_RULES}
 
@@ -1109,16 +725,16 @@ Extract and return a JSON object with these fields:
 - missingFields: string[] (field names still unclear, e.g. ["shootHours","shotCount","shootingDate"])
 - notes: string (summary of requirements in Traditional Chinese, max 280 chars; mention key needs first)
 - pricingTier: "low" | "mid" | "high" (which tier was used for suggestedItems)
-- pricingSource: "historical" | "market_reference" (data source used)
+- pricingSource: "manual_review" (the server sets the final baseline/learning source)
 - pricingLow: number (= pricingMid x 0.7, rounded to nearest 100)
 - pricingMid: number (= exact sum of quantity x unitPrice across all suggestedItems)
 - pricingHigh: number (= pricingMid x 1.35, rounded to nearest 100)
 - suggestedItems: array of objects with { description: string, quantity: number, unitPrice: number }
-  - MUST follow the BILLING RULES / TIERED PRICING above for the detected serviceType (tiered rates are source of truth for unit prices)
-  - Extract quantity from the email; if not mentioned, use the default for the LINE ITEM quantity only, set quantitySource="assumed", and note in description + assumptions — keep shootHours/shotCount at 0
+  - Extract semantic scope and explicit quantities only. Do not choose or calibrate photography prices; the server applies the generated approved rules.
+  - If no explicit quantity is stated, set quantitySource="unknown" and keep shootHours/shotCount at 0; flag missingFields instead of inventing defaults.
   - Descriptions in English (professional photography terms)
   - Transportation Fee MUST always be HKD 320 (fixed rate) - never $0, never other amounts
-  - unitPrice CAN be 0 ONLY if the service is genuinely bundled/complimentary
+  - unitPrice MUST be 0 for included/waived rows or services requiring manual quotation; do not invent a price for unsupported/mixed scopes
 - confidence: "high" | "medium" | "low" (how confident you are this is a genuine photography inquiry AND you understood the core need)
 - isInquiry: boolean (true ONLY if an external customer is asking JD STUDIO HK to provide photography/design services. false if this is a supplier/vendor reply to OUR outbound RFQ, a thank-you for our reaching out, or we are the buyer asking them for their fees)`;
 
@@ -1215,27 +831,7 @@ Extract and return a JSON object with these fields:
     });
     const content = result.choices?.[0]?.message?.content;
     const parsed = JSON.parse(typeof content === "string" ? content : JSON.stringify(content));
-
-    // 重新計算定價信心區間：以 suggestedItems 總計為基準，確保與建議報僷項目一致
-    if (Array.isArray(parsed.suggestedItems) && parsed.suggestedItems.length > 0) {
-      const itemsTotal = parsed.suggestedItems.reduce(
-        (sum: number, item: any) => sum + (item.quantity ?? 1) * (item.unitPrice ?? 0),
-        0
-      );
-      if (itemsTotal > 0) {
-        // mid = exact items total (direct sum of quantity x unitPrice)
-        // Apply deviation correction factor (E) if available
-        const cf = deviationFactor && deviationFactor.correctionFactor !== 1.0 ? deviationFactor.correctionFactor : 1.0;
-        const correctedMid = Math.round(itemsTotal * cf);
-        parsed.pricingMid = correctedMid;
-        parsed.pricingLow = Math.round(correctedMid * 0.7 / 100) * 100;
-        parsed.pricingHigh = Math.round(correctedMid * 1.35 / 100) * 100;
-        if (cf !== 1.0 && deviationFactor) {
-          const corrNote = `[AI Auto-correction: ${deviationFactor.note}]`;
-          parsed.notes = parsed.notes ? `${parsed.notes} ${corrNote}` : corrNote;
-        }
-      }
-    }
+    parsed.semanticPricingPending = true;
 
     // Normalize extras: deterministic extractors override LLM qty guesses
     const refined = refineInquiryParseWithExtractors({
@@ -1252,11 +848,43 @@ Extract and return a JSON object with these fields:
     ) {
       parsed.serviceType = keywordHint;
     }
-    if (!Array.isArray(parsed.assumptions)) parsed.assumptions = [];
-    if (!Array.isArray(parsed.missingFields)) parsed.missingFields = [];
-    parsed.draftReadiness = evaluateInquiryDraftReadiness(parsed);
-
-    return parsed;
+    const prepared = prepareInquiryBaseline(parsed);
+    let correction: { source?: string; reliable?: boolean; correctionFactor?: number; sampleSize?: number } | null = null;
+    if (!prepared.reused && prepared.baseline && prepared.eligibleIndexes.length) {
+      try {
+        // Exactly the same final service/scope/platform inputs used by pricing learning.
+        const suggestion = await suggestPriceFromLearning({
+          ...prepared.input,
+          durationPackage: prepared.parsed.durationPackage,
+          leadSource: pricingContext?.leadSource ?? resolveQuoteLeadSource({ fromEmail, subject, bodyText: body }),
+          asOf: pricingContext?.asOf,
+        });
+        const result = suggestion as unknown as Record<string, any>;
+        // The core exposes retained independent samples + baseline + confidence.
+        // Fixed-only responses have confidence "none"; they are never learning evidence.
+        const sampleSize = Number(result.sampleSize ?? result.sampleCount ?? 0);
+        const reliable = result.baseline?.kind === prepared.baseline.kind &&
+          result.baseline?.mid === prepared.baseline.mid && result.showSuggestion === true &&
+          ["advisory", "usable", "trusted"].includes(result.confidence) && sampleSize >= 8 &&
+          (result.source == null || result.source === "learning");
+        correction = {
+          source: reliable ? "learning" : "baseline",
+          reliable,
+          correctionFactor: result.correctionFactor,
+          sampleSize,
+        };
+        prepared.parsed.pricingCalibrationStatus = reliable ? "reliable" : "baseline_only";
+        prepared.parsed.pricingCalibrationSampleQuoteIds = Array.isArray(result.sampleQuoteIds) ? [...result.sampleQuoteIds] : [];
+        prepared.parsed.pricingLearningRuleVersion = result.ruleVersion;
+        prepared.parsed.pricingAsOf = (pricingContext?.asOf ?? new Date()).toISOString();
+      } catch (error) {
+        console.warn("[EmailInquiry] Comparable correction unavailable; keeping approved baseline:", error);
+        prepared.parsed.pricingCalibrationStatus = "unavailable";
+      }
+    }
+    const finalParsed = applyInquiryBaselineCorrection(prepared, correction);
+    finalParsed.draftReadiness = evaluateInquiryDraftReadiness(finalParsed);
+    return finalParsed;
   } catch (e) {
     console.error("[EmailInquiry] AI parse failed:", e);
     return null;
@@ -1683,7 +1311,8 @@ export async function runEmailScan(maxResults = 20): Promise<{ scanned: number; 
     let aiResult = await parseInquiryWithAI(
       subject,
       parseBody.slice(0, MERGED_BODY_MAX_CHARS),
-      fromEmail
+      fromEmail,
+      { asOf: receivedAt, leadSource: resolveQuoteLeadSource({ fromEmail, htmlBody, bodyText, subject }) }
     );
     aiResult = enrichParsedWithAttachmentGate(aiResult, {
       subject,
@@ -1718,7 +1347,7 @@ export async function runEmailScan(maxResults = 20): Promise<{ scanned: number; 
     if (aiResult && draftReadiness) {
       aiResult.draftReadiness = draftReadiness;
     }
-    const readyForAutoDraft = !!draftReadiness?.readyForAutoDraft;
+    const readyForAutoDraft = !!draftReadiness?.readyForAutoDraft && aiResult?.baselineEligible === true && aiResult?.pricingScopeConflict !== true;
     const HIGH_VALUE_THRESHOLD = 8000;
     const estimatedTotal = aiResult?.pricingMid ? Number(aiResult.pricingMid) : 0;
     const crewSignal = detectCrewHighValue(`${subject}\n${bodyText}\n${attachmentText ?? ""}`);
@@ -1933,7 +1562,12 @@ export const emailInquiriesRouter = router({
       // If no draft quote linked yet, create one now
       if (!quoteId) {
         try {
-          const aiParsed = existing.aiParsed ? JSON.parse(existing.aiParsed) : null;
+          const storedParsed = existing.aiParsed ? JSON.parse(existing.aiParsed) : null;
+          const aiParsed = storedParsed ? applyInquiryBaselineCorrection(prepareInquiryBaseline(storedParsed)) : null;
+          if (aiParsed) {
+            aiParsed.draftReadiness = evaluateInquiryDraftReadiness(aiParsed);
+            await updateEmailInquiry(input.id, { aiParsed: JSON.stringify(aiParsed), estimatedTotal: aiParsed.pricingMid });
+          }
           const clientName = aiParsed?.clientName || existing.fromName || existing.fromEmail;
           const serviceType = (aiParsed?.serviceType as string) || "other";
           const items = addSectionBQuoteItems(

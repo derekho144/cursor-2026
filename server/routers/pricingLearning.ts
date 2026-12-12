@@ -6,6 +6,7 @@ import {
   getPricingLearningOverview,
   suggestPriceFromLearning,
 } from "../pricingLearning";
+import { getPricingPredictionValidation } from "../pricingPrediction";
 
 const serviceTypeSchema = z.enum([
   "corporate_event",
@@ -29,6 +30,8 @@ const serviceTypeSchema = z.enum([
 ]);
 
 export const pricingLearningRouter = router({
+  validation: protectedProcedure.query(getPricingPredictionValidation),
+
   overview: protectedProcedure.query(async () => {
     return getPricingLearningOverview();
   }),
@@ -52,6 +55,8 @@ export const pricingLearningRouter = router({
           .nullable(),
         /** Quote 詢價來源 — prefer that platform's accepted-quote mid */
         leadSource: z.string().max(64).optional().nullable(),
+        /** Editing a quote must not teach itself. asOf remains server-controlled. */
+        excludeQuoteId: z.number().int().positive().optional().nullable(),
         items: z
           .array(
             z.object({
@@ -74,6 +79,8 @@ export const pricingLearningRouter = router({
         durationPackage: input.durationPackage,
         leadSource: input.leadSource,
         items: input.items ?? null,
+        excludeQuoteId: input.excludeQuoteId,
+        asOf: new Date(),
       });
     }),
 
@@ -83,14 +90,14 @@ export const pricingLearningRouter = router({
       z
         .object({
           limit: z.number().int().min(1).max(3000).default(2000),
-          dryRun: z.boolean().default(false),
+          dryRun: z.boolean().default(true),
         })
         .optional()
     )
     .mutation(async ({ input }) => {
       return backfillStructuredShootFields({
         limit: input?.limit ?? 2000,
-        dryRun: input?.dryRun ?? false,
+        dryRun: input?.dryRun ?? true,
       });
     }),
 });

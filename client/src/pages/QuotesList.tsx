@@ -7,7 +7,7 @@ import { FileText, Plus, Search, Trash2, Edit, Download, ImageIcon, Eye, Buildin
 import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { SERVICE_LABELS } from "@/lib/serviceLabels";
+import { SERVICE_LABELS, getServiceLabelBilingual } from "@/lib/serviceLabels";
 import { formatQuoteDateRange } from "@shared/quoteDate";
 
 const STATUS_CONFIG: Record<string, { label: string; color: string }> = {
@@ -187,8 +187,8 @@ export default function QuotesList() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部類型</SelectItem>
-                {Object.entries(SERVICE_LABELS).map(([k, v]) => (
-                  <SelectItem key={k} value={k}>{v}</SelectItem>
+                {Object.keys(SERVICE_LABELS).map((k) => (
+                  <SelectItem key={k} value={k}>{getServiceLabelBilingual(k)}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -286,7 +286,7 @@ export default function QuotesList() {
                       {quote.clientCompany && <div className="text-xs text-muted-foreground">{quote.clientCompany}</div>}
                     </td>
                     <td className="px-4 py-3">
-                      <span className="text-xs text-muted-foreground">{SERVICE_LABELS[quote.serviceType] ?? quote.serviceType}</span>
+                      <span className="text-xs text-muted-foreground">{getServiceLabelBilingual(quote.serviceType)}</span>
                     </td>
                     <td className="px-4 py-3">
                       <span className="text-xs text-muted-foreground">
@@ -450,7 +450,7 @@ export default function QuotesList() {
                 <div className="flex items-center justify-between">
                   <div className="space-y-0.5">
                     <div className="text-xs font-mono" style={{ color: "#d4a843" }}>{quote.quoteNumber}</div>
-                    <div className="text-xs text-muted-foreground">{SERVICE_LABELS[quote.serviceType] ?? quote.serviceType}</div>
+                    <div className="text-xs text-muted-foreground">{getServiceLabelBilingual(quote.serviceType)}</div>
                     {quote.shootingDate && (
                       <div className="text-xs text-muted-foreground">
                         {formatQuoteDateRange(quote.shootingDate, (quote as { shootingEndDate?: string | null }).shootingEndDate)}

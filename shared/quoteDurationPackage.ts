@@ -68,3 +68,35 @@ export function resolveDurationPackage(input: {
     h != null && Number.isFinite(h) ? h : null
   );
 }
+
+/**
+ * Returns a confirmation message when the selected package and actual hours
+ * are obviously inconsistent. New quotes must choose the package explicitly;
+ * `1` must never be used to guess one hour versus one day.
+ */
+export function getDurationPackageWarning(
+  durationPackage: string | null | undefined,
+  shootHours: number | string | null | undefined
+): string | null {
+  const hours = shootHours == null || shootHours === "" ? null : Number(shootHours);
+  if (hours == null || !Number.isFinite(hours) || hours <= 0) return null;
+
+  switch (durationPackage) {
+    case "hours":
+      return hours >= 4
+        ? "你選擇「按小時」，但實際時數已達 4 小時或以上，請確認是否應改選半日／全日。"
+        : null;
+    case "half_day":
+      return hours < 3 || hours > 6
+        ? "你選擇「半日」，但半日通常約 4–5 小時；目前時數請確認是否正確。"
+        : null;
+    case "full_day":
+      return hours < 6 || hours > 10
+        ? "你選擇「全日」，但全日通常約 6–10 小時；如只填 1 小時，請確認是否誤把一日當成一小時。"
+        : null;
+    case "multi_day":
+      return null;
+    default:
+      return null;
+  }
+}

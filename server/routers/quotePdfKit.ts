@@ -76,6 +76,28 @@ export const SERVICE_TYPE_LABELS: Record<string, string> = {
   other: "其他服務",
 };
 
+/** Bilingual labels used in customer-facing quotation and receipt PDFs. */
+export const SERVICE_TYPE_LABELS_BILINGUAL: Record<string, string> = {
+  corporate_event: "企業活動攝影 / Corporate Event Photography",
+  party_family_event: "派對／家庭活動 / Party / Family Event",
+  product: "產品攝影 / Product Photography",
+  food_beverage: "食物攝影 / Food & Beverage Photography",
+  jewelry: "珠寶攝影 / Jewelry Photography",
+  artwork: "藝術品攝影 / Artwork Photography",
+  interior: "建築/室內攝影 / Architecture / Interior Photography",
+  video_production: "影片製作 / Video Production",
+  graphic_design: "平面設計 / Graphic Design",
+  ad_video: "廣告影片 / Advertisement Video",
+  web_development: "網頁製作 / Web Development",
+  ai_photography: "AI攝影 / AI Photography",
+  menu_design: "餐牌設計 / Menu Design",
+  portrait: "人像拍攝 / Portrait Photography",
+  "360_photography": "360 拍攝 / 360 Photography",
+  drone: "航拍拍攝 / Drone Photography",
+  kol_mi: "KOL/MI 推廣 / KOL / Micro Film",
+  other: "其他服務 / Other Services",
+};
+
 // ─── Colors ────────────────────────────────────────────────────────
 const C = {
   black: "#111111",
@@ -203,11 +225,27 @@ export async function generateQuotePdfBuffer(
     const asst = Number((quote as any).crewAssistants ?? 0);
     const video = Number((quote as any).crewVideographers ?? 0);
     const others = Number((quote as any).crewOthers ?? 0);
+  const lighting = Number((quote as any).crewLightingTechnicians ?? 0);
+  const lightingAsst = Number((quote as any).crewLightingAssistants ?? 0);
+  const sound = Number((quote as any).crewSoundRecordists ?? 0);
+  const soundAsst = Number((quote as any).crewSoundAssistants ?? 0);
+  const cameraAsst = Number((quote as any).crewCameraAssistants ?? 0);
+  const directors = Number((quote as any).crewDirectors ?? 0);
+  const assistantDirectors = Number((quote as any).crewAssistantDirectors ?? 0);
+  const setAsst = Number((quote as any).crewSetAssistants ?? 0);
     const crewParts: string[] = [];
     if (photogs > 0) crewParts.push(`Photographer×${photogs}`);
     if (video > 0) crewParts.push(`Video×${video}`);
     if (asst > 0) crewParts.push(`Assistant×${asst}`);
     if (others > 0) crewParts.push(`Other×${others}`);
+  if (lighting > 0) crewParts.push(`Lighting×${lighting}`);
+  if (lightingAsst > 0) crewParts.push(`Lighting Assistant×${lightingAsst}`);
+  if (sound > 0) crewParts.push(`Sound×${sound}`);
+  if (soundAsst > 0) crewParts.push(`Sound Assistant×${soundAsst}`);
+  if (cameraAsst > 0) crewParts.push(`Camera Assistant×${cameraAsst}`);
+  if (directors > 0) crewParts.push(`Director×${directors}`);
+  if (assistantDirectors > 0) crewParts.push(`Assistant Director×${assistantDirectors}`);
+  if (setAsst > 0) crewParts.push(`Set Assistant×${setAsst}`);
     const teamField = String((quote as any).team ?? "").trim();
     const teamLabel = crewParts.length > 0 ? crewParts.join(" + ") : teamField;
     const serviceExtraCount =

@@ -33,7 +33,7 @@ import {
   getQuoteEmailSendStatus,
 } from "../quoteEmailSendQueue";
 import { resyncClientMembershipFromQuotes } from "../db";
-import { SERVICE_TYPE_LABELS } from "./quotePdfKit";
+import { SERVICE_TYPE_LABELS, SERVICE_TYPE_LABELS_BILINGUAL } from "./quotePdfKit";
 import { renderQuotePdfLikePrint } from "./quotePdf";
 import { isAirwallexConfigured } from "../airwallex";
 import {
@@ -46,6 +46,7 @@ import {
   type QuoteLineItemCategory,
 } from "../../shared/quoteLineItemKind";
 import { computeQuoteTotalsFromItems } from "../../shared/quoteTotals";
+import { quotePricingMode } from "../../shared/quotePricingMode";
 import {
   createQuoteAirwallexPaymentLink,
   listAirwallexPaymentLinksForQuote,
@@ -73,7 +74,7 @@ export async function generateQuotePdfMatchingDownload(
     const buf = await renderQuotePdfLikePrint(
       quote,
       llmDescription,
-      SERVICE_TYPE_LABELS,
+      SERVICE_TYPE_LABELS_BILINGUAL,
       docType,
       signatureData
     );
@@ -100,6 +101,14 @@ function enrichShootFundamentals(input: {
   crewAssistants?: number | null;
   crewVideographers?: number | null;
   crewOthers?: number | null;
+  crewLightingTechnicians?: number | null;
+  crewLightingAssistants?: number | null;
+  crewSoundRecordists?: number | null;
+  crewSoundAssistants?: number | null;
+  crewCameraAssistants?: number | null;
+  crewDirectors?: number | null;
+  crewAssistantDirectors?: number | null;
+  crewSetAssistants?: number | null;
   team?: string | null;
   notes?: string | null;
   equipment?: string | null;
@@ -438,6 +447,14 @@ export const quotesRouter = router({
         crewAssistants: z.number().int().min(0).max(20).optional(),
         crewVideographers: z.number().int().min(0).max(20).optional(),
         crewOthers: z.number().int().min(0).max(20).optional(),
+        crewLightingTechnicians: z.number().int().min(0).max(20).optional(),
+        crewLightingAssistants: z.number().int().min(0).max(20).optional(),
+        crewSoundRecordists: z.number().int().min(0).max(20).optional(),
+        crewSoundAssistants: z.number().int().min(0).max(20).optional(),
+        crewCameraAssistants: z.number().int().min(0).max(20).optional(),
+        crewDirectors: z.number().int().min(0).max(20).optional(),
+        crewAssistantDirectors: z.number().int().min(0).max(20).optional(),
+        crewSetAssistants: z.number().int().min(0).max(20).optional(),
         deliveryMethod: z.string().optional(),
         leadSource: z.string().optional(),
         items: z.array(quoteItemSchema),
@@ -469,6 +486,12 @@ export const quotesRouter = router({
         whatsappClickId,
         ...quoteDataRest
       } = input;
+      if (quotePricingMode(input.serviceType) === "time_crew" && !durationPackage) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "time_crew 報價必須明確選擇時長套餐（按小時／半日／全日／多日）",
+        });
+      }
       const attribution = normalizeAttributionForDb({
         gclid,
         gbraid,
@@ -631,6 +654,14 @@ export const quotesRouter = router({
         crewAssistants: z.number().int().min(0).max(20).optional(),
         crewVideographers: z.number().int().min(0).max(20).optional(),
         crewOthers: z.number().int().min(0).max(20).optional(),
+        crewLightingTechnicians: z.number().int().min(0).max(20).optional(),
+        crewLightingAssistants: z.number().int().min(0).max(20).optional(),
+        crewSoundRecordists: z.number().int().min(0).max(20).optional(),
+        crewSoundAssistants: z.number().int().min(0).max(20).optional(),
+        crewCameraAssistants: z.number().int().min(0).max(20).optional(),
+        crewDirectors: z.number().int().min(0).max(20).optional(),
+        crewAssistantDirectors: z.number().int().min(0).max(20).optional(),
+        crewSetAssistants: z.number().int().min(0).max(20).optional(),
         deliveryMethod: z.string().optional(),
         leadSource: z.string().optional(),
         rejectedReason: z.string().optional(),
@@ -710,7 +741,7 @@ export const quotesRouter = router({
         : null;
       // Check if content-affecting fields are being changed
       // If so, clear pdfUrl so the next download regenerates a fresh PDF
-      const contentFields = ["clientName", "serviceType", "shootingDate", "shootingEndDate", "shootingLocation", "items", "subtotal", "discountPercent", "discountAmount", "total", "depositPercent", "equipment", "team", "shootHours", "shotCount", "durationPackage", "crewPhotographers", "crewAssistants", "crewVideographers", "crewOthers", "deliveryMethod", "validUntil", "notes"];
+      const contentFields = ["clientName", "serviceType", "shootingDate", "shootingEndDate", "shootingLocation", "items", "subtotal", "discountPercent", "discountAmount", "total", "depositPercent", "equipment", "team", "shootHours", "shotCount", "durationPackage", "crewPhotographers", "crewAssistants", "crewVideographers", "crewOthers", "crewLightingTechnicians", "crewLightingAssistants", "crewSoundRecordists", "crewSoundAssistants", "crewCameraAssistants", "crewDirectors", "crewAssistantDirectors", "crewSetAssistants", "deliveryMethod", "validUntil", "notes"];
       const hasContentChange = contentFields.some((f) => f in input);
 
       const existingForReconcile =
@@ -743,6 +774,14 @@ export const quotesRouter = router({
         input.crewAssistants !== undefined ||
         input.crewVideographers !== undefined ||
         input.crewOthers !== undefined ||
+        input.crewLightingTechnicians !== undefined ||
+        input.crewLightingAssistants !== undefined ||
+        input.crewSoundRecordists !== undefined ||
+        input.crewSoundAssistants !== undefined ||
+        input.crewCameraAssistants !== undefined ||
+        input.crewDirectors !== undefined ||
+        input.crewAssistantDirectors !== undefined ||
+        input.crewSetAssistants !== undefined ||
         input.team !== undefined ||
         items !== undefined ||
         input.notes !== undefined;
@@ -767,6 +806,14 @@ export const quotesRouter = router({
           crewVideographers:
             input.crewVideographers ?? (existing as any)?.crewVideographers,
           crewOthers: input.crewOthers ?? (existing as any)?.crewOthers,
+          crewLightingTechnicians: input.crewLightingTechnicians ?? (existing as any)?.crewLightingTechnicians,
+          crewLightingAssistants: input.crewLightingAssistants ?? (existing as any)?.crewLightingAssistants,
+          crewSoundRecordists: input.crewSoundRecordists ?? (existing as any)?.crewSoundRecordists,
+          crewSoundAssistants: input.crewSoundAssistants ?? (existing as any)?.crewSoundAssistants,
+          crewCameraAssistants: input.crewCameraAssistants ?? (existing as any)?.crewCameraAssistants,
+          crewDirectors: input.crewDirectors ?? (existing as any)?.crewDirectors,
+          crewAssistantDirectors: input.crewAssistantDirectors ?? (existing as any)?.crewAssistantDirectors,
+          crewSetAssistants: input.crewSetAssistants ?? (existing as any)?.crewSetAssistants,
           team: input.team !== undefined ? input.team : existing?.team,
           notes: input.notes !== undefined ? input.notes : existing?.notes,
           equipment:
