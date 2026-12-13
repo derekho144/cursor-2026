@@ -14,6 +14,7 @@ import {
   hasAlreadySentToEmail,
 } from "../db";
 import { ImapFlow } from "imapflow";
+import { attachImapErrorSink } from "../imapErrorSink";
 import { simpleParser } from "mailparser";
 import { ENV } from "../_core/env";
 import { sendEmail, sendViaGmail } from "../resendEmail";
@@ -976,6 +977,8 @@ async function fetchRecentEmailsViaIMAP(maxResults: number): Promise<Array<{
     },
     logger: false,
   });
+  // Prevent unhandled EventEmitter 'error' from crashing the whole Node process.
+  attachImapErrorSink(client, "EmailInquiryIMAP");
 
   const emails: Array<{
     messageId: string;
@@ -1074,7 +1077,11 @@ async function fetchRecentEmailsViaIMAP(maxResults: number): Promise<Array<{
       lock.release();
     }
   } finally {
-    await client.logout();
+    try {
+      await client.logout();
+    } catch (err) {
+      console.warn("[EmailInquiryIMAP] logout after scan failed:", err);
+    }
   }
 
   return emails;

@@ -26,6 +26,7 @@ import {
 import { clientHasRepliedAfterFirstSend } from "./followUpReplyPolicy";
 import { sendViaGmail } from "./resendEmail";
 import { withSchedulerLock } from "./schedulerLock";
+import { attachImapErrorSink } from "./imapErrorSink";
 
 // ─── IMAP 連線工廠 ────────────────────────────────────────────────────────
 function createImapClient(): ImapFlow {
@@ -34,13 +35,16 @@ function createImapClient(): ImapFlow {
   if (!gmailUser || !gmailPassword) {
     throw new Error("Gmail credentials not configured (GMAIL_USER / GMAIL_APP_PASSWORD)");
   }
-  return new ImapFlow({
+  const client = new ImapFlow({
     host: "imap.gmail.com",
     port: 993,
     secure: true,
     auth: { user: gmailUser, pass: gmailPassword },
     logger: false,
   });
+  // Prevent unhandled EventEmitter 'error' from crashing the whole Node process.
+  attachImapErrorSink(client, "FollowUpIMAP");
+  return client;
 }
 
 // ─── 不算作「客人回覆」的寄件人黑名單（通知服務、自動郵件等）────────────────
@@ -353,7 +357,11 @@ export async function scanSentBoxForFollowUps(): Promise<{
 
     found = toTrack.filter(e => e.latestSentMessageId).length;
   } finally {
-    await client.logout();
+    try {
+      await client.logout();
+    } catch (err) {
+      console.warn("[FollowUpIMAP] logout after scan failed:", err);
+    }
   }
 
   console.log(
