@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TRPCError } from "@trpc/server";
 import { protectedProcedure, router } from "../_core/trpc";
 import {
   getQuoteCosts,
@@ -78,29 +79,67 @@ export const quoteCostsRouter = router({
         payee: input.payee ?? null,
         notes: input.notes ?? null,
       });
+      if (!cost?.id) {
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "成本新增失敗（無法取得成本編號）",
+        });
+      }
+
+      // Fail-closed: quote_costs without a synced expense overstate dashboard
+      // netProfit (expenses ledger is the netProfit source of truth). Roll back
+      // the cost row if expense sync fails so staff can retry cleanly.
+      const quote = await getQuoteById(input.quoteId);
+      if (!quote) {
+        try {
+          await deleteQuoteCost(cost.id);
+        } catch (rollbackErr) {
+          console.error(
+            `[quoteCosts.create] Rollback orphan cost #${cost.id} failed:`,
+            rollbackErr
+          );
+        }
+        throw new TRPCError({
+          code: "NOT_FOUND",
+          message: "報價單不存在，成本未新增",
+        });
+      }
 
       let expenseId: number | undefined;
       try {
-        const quote = await getQuoteById(input.quoteId);
-        if (quote && cost?.id) {
-          const expense = await createExpenseFromQuoteCost({
-            quoteCostId: cost.id,
-            quoteNumber: quote.quoteNumber,
-            clientName: quote.clientName,
-            shootingDate: quote.shootingDate,
-            category: input.category,
-            description: input.description,
-            amount: input.amount,
-            payee: input.payee ?? null,
-            notes: input.notes ?? null,
-          });
-          expenseId = expense.id;
+        const expense = await createExpenseFromQuoteCost({
+          quoteCostId: cost.id,
+          quoteNumber: quote.quoteNumber,
+          clientName: quote.clientName,
+          shootingDate: quote.shootingDate,
+          category: input.category,
+          description: input.description,
+          amount: input.amount,
+          payee: input.payee ?? null,
+          notes: input.notes ?? null,
+        });
+        expenseId = expense.id;
+        if (!expenseId) {
+          throw new Error("expense insert returned no insertId");
         }
       } catch (err) {
         console.error(
-          `[quoteCosts.create] Failed to sync expense for cost #${cost?.id}:`,
+          `[quoteCosts.create] Failed to sync expense for cost #${cost.id}:`,
           err
         );
+        try {
+          await deleteQuoteCost(cost.id);
+        } catch (rollbackErr) {
+          console.error(
+            `[quoteCosts.create] Rollback cost #${cost.id} after sync failure:`,
+            rollbackErr
+          );
+        }
+        throw new TRPCError({
+          code: "INTERNAL_SERVER_ERROR",
+          message: "成本同步到收入及支出失敗，已取消新增，請重試",
+          cause: err,
+        });
       }
 
       return {
@@ -108,7 +147,7 @@ export const quoteCostsRouter = router({
         amount: Number(cost.amount),
         categoryLabel: COST_CATEGORY_LABELS[cost.category] ?? cost.category,
         expenseId,
-        syncedToExpense: Boolean(expenseId),
+        syncedToExpense: true,
       };
     }),
 
