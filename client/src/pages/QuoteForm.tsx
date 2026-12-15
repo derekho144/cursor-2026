@@ -1303,18 +1303,27 @@ export default function QuoteForm() {
     { enabled: !!form.clientId }
   );
 
-  // 當客戶有會員折扣時，自動填入折扣金額（僅新增模式且折扣尚未手動修改時）
-  const [discountAutoApplied, setDiscountAutoApplied] = useState(false);
+  // Auto-fill membership discount for the *current* linked client (new quotes only).
+  // Must re-apply / clear when clientId changes — otherwise a VIP discount sticks after
+  // switching to a non-member or clearing the link (undercharge).
+  const [autoDiscountForClientId, setAutoDiscountForClientId] = useState<number | null>(null);
   useEffect(() => {
-    if (!isEdit && clientDiscount && clientDiscount.discount > 0 && !discountAutoApplied) {
-      setForm(p => ({ ...p, discountPercent: clientDiscount.discount }));
-      setDiscountAutoApplied(true);
-      toast.success(`已自動套用 ${clientDiscount.tierLabel} 會員折扣 ${clientDiscount.discount}%`);
-    }
+    if (isEdit) return;
     if (!form.clientId) {
-      setDiscountAutoApplied(false);
+      setAutoDiscountForClientId(null);
+      setForm((p) => (p.discountPercent !== 0 ? { ...p, discountPercent: 0 } : p));
+      return;
     }
-  }, [clientDiscount, form.clientId, isEdit]);
+    // Wait until discount query resolves for this clientId (enabled iff clientId set).
+    if (clientDiscount === undefined) return;
+    if (autoDiscountForClientId === form.clientId) return;
+    const next = clientDiscount?.discount ?? 0;
+    setAutoDiscountForClientId(form.clientId);
+    setForm((p) => (p.discountPercent === next ? p : { ...p, discountPercent: next }));
+    if (next > 0 && clientDiscount) {
+      toast.success(`已自動套用 ${clientDiscount.tierLabel} 會員折扣 ${next}%`);
+    }
+  }, [clientDiscount, form.clientId, isEdit, autoDiscountForClientId]);
 
   // DnD sensors for sortable items
   const sensors = useSensors(
