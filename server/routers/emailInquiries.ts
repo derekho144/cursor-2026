@@ -614,6 +614,45 @@ function isExcludedSender(fromEmail: string, subject?: string): boolean {
   return EXCLUDED_SENDER_PATTERNS.some((pattern) => lower.includes(pattern));
 }
 
+/**
+ * Envelope-level noise that runEmailScan would skip with no useful side effects
+ * (no ignored row / no FH job link). Must not consume the newest-N full-fetch budget.
+ */
+export function isImapInquiryScanNoise(fromEmail: string, subject: string): boolean {
+  if (isFHSystemNotification(subject)) return true;
+  if (isExcludedSender(fromEmail, subject)) return true;
+  return false;
+}
+
+/** How many recent INBOX UIDs (7-day search) we may envelope-scan past noise/dups. */
+export const IMAP_INQUIRY_EXAMINE_CEILING = 300;
+
+/**
+ * Pick up to maxResults newest UIDs that are not noise, walking newest→oldest
+ * within the examine ceiling. `uidsAscending` is IMAP search order (oldest→newest).
+ * `isNoiseUid` true → skip without consuming a result slot.
+ */
+export function pickRecentInquiryUids(
+  uidsAscending: number[],
+  maxResults: number,
+  isNoiseUid: (uid: number) => boolean,
+  examineCeiling: number = IMAP_INQUIRY_EXAMINE_CEILING,
+): number[] {
+  if (maxResults <= 0 || uidsAscending.length === 0) return [];
+  const ceiling = Math.max(examineCeiling, maxResults);
+  const start = Math.max(0, uidsAscending.length - ceiling);
+  const window = uidsAscending.slice(start);
+  const picked: number[] = [];
+  for (let i = window.length - 1; i >= 0; i--) {
+    const uid = window[i]!;
+    if (isNoiseUid(uid)) continue;
+    picked.push(uid);
+    if (picked.length >= maxResults) break;
+  }
+  picked.reverse();
+  return picked;
+}
+
 // ─── Photography / Videography / Design trigger keywords ────────────
 const TRIGGER_KEYWORDS = [
   // Photography
@@ -1011,8 +1050,59 @@ async function fetchRecentEmailsViaIMAP(maxResults: number): Promise<Array<{
       const uidsRaw = await client.search({ since, not: { from: gmailUser } });
       const uids: number[] = Array.isArray(uidsRaw) ? uidsRaw : [];
 
-      // Take the most recent maxResults
-      const recentUids = uids.slice(-maxResults);
+      // Newest-N alone is wrong: LinkedIn / Mailsuite / noreply / FH-sys are filtered
+      // *after* fetch and never stored, so they permanently monopolize the budget and
+      // real inquiries behind that head are never imported. Envelope-scan deeper,
+      // skip noise + already-imported messageIds, then full-fetch only candidates.
+      const examineUids = uids.slice(
+        -Math.min(uids.length, Math.max(IMAP_INQUIRY_EXAMINE_CEILING, maxResults)),
+      );
+      const envelopeByUid = new Map<
+        number,
+        { fromEmail: string; subject: string; messageId: string }
+      >();
+      if (examineUids.length > 0) {
+        for await (const message of client.fetch(examineUids, { envelope: true })) {
+          const from = message.envelope?.from?.[0];
+          const fromEmail =
+            typeof from?.address === "string" ? from.address : "";
+          const subject =
+            typeof message.envelope?.subject === "string"
+              ? message.envelope.subject
+              : "";
+          const messageId =
+            typeof message.envelope?.messageId === "string"
+              ? message.envelope.messageId
+              : "";
+          envelopeByUid.set(message.uid, { fromEmail, subject, messageId });
+        }
+      }
+
+      const recentUids: number[] = [];
+      for (let i = examineUids.length - 1; i >= 0; i--) {
+        if (recentUids.length >= maxResults) break;
+        const uid = examineUids[i]!;
+        const env = envelopeByUid.get(uid);
+        if (env && isImapInquiryScanNoise(env.fromEmail, env.subject)) continue;
+        if (env?.messageId) {
+          const existing = await getEmailInquiryByMessageId(
+            env.messageId.slice(0, 500),
+          );
+          if (existing) continue;
+        }
+        recentUids.push(uid);
+      }
+      recentUids.reverse();
+
+      if (recentUids.length === 0) {
+        console.log(
+          `[EmailInquiry] IMAP: 0 candidates after noise/seen filter (examined=${examineUids.length}, search=${uids.length})`,
+        );
+        return emails;
+      }
+      console.log(
+        `[EmailInquiry] IMAP: full-fetch ${recentUids.length}/${maxResults} candidates (examined=${examineUids.length}, search=${uids.length})`,
+      );
 
       for await (const message of client.fetch(recentUids, { source: true, envelope: true })) {
         try {
