@@ -10,6 +10,8 @@ import {
   getQuotes,
   updateQuote,
   upsertClientFromQuote,
+  getClientById,
+  updateClient,
   searchClients,
   backfillEmailInquiryLeadSources,
   listRecentAdsWhatsappClicks,
@@ -459,6 +461,8 @@ export const quotesRouter = router({
         leadSource: z.string().optional(),
         items: z.array(quoteItemSchema),
         syncToClients: z.boolean().default(true),
+        /** Explicit CRM link from QuoteForm client picker — preferred over phone/email upsert. */
+        clientId: z.number().int().positive().optional(),
         emailInquiryId: z.number().optional(),
       }).merge(adsAttributionInputSchema)
     )
@@ -466,6 +470,7 @@ export const quotesRouter = router({
       const {
         items,
         syncToClients,
+        clientId: inputClientId,
         depositPercent: _dp,
         depositMode: _dm,
         depositFixedAmount: _dfa,
@@ -551,16 +556,43 @@ export const quotesRouter = router({
         depositFixedAmount: input.depositFixedAmount,
       };
 
-      let clientId: number | undefined;
+      let clientId: number | undefined = inputClientId;
       if (syncToClients) {
         try {
-          const result = await upsertClientFromQuote({
-            name: quoteData.clientName,
-            company: quoteData.clientCompany,
-            email: quoteData.clientEmail,
-            phone: quoteData.clientPhone,
-          });
-          clientId = result.id;
+          if (clientId) {
+            const existing = await getClientById(clientId);
+            if (!existing) {
+              clientId = undefined;
+            } else {
+              // Fill blank CRM fields only — never overwrite name/phone/email via quote sync.
+              const patch: {
+                company?: string;
+                email?: string;
+                phone?: string;
+              } = {};
+              if (quoteData.clientCompany && !existing.company) {
+                patch.company = quoteData.clientCompany;
+              }
+              if (quoteData.clientEmail && !existing.email) {
+                patch.email = quoteData.clientEmail;
+              }
+              if (quoteData.clientPhone && !existing.phone) {
+                patch.phone = quoteData.clientPhone;
+              }
+              if (Object.keys(patch).length > 0) {
+                await updateClient(clientId, patch);
+              }
+            }
+          }
+          if (!clientId) {
+            const result = await upsertClientFromQuote({
+              name: quoteData.clientName,
+              company: quoteData.clientCompany,
+              email: quoteData.clientEmail,
+              phone: quoteData.clientPhone,
+            });
+            clientId = result.id;
+          }
         } catch (err) {
           console.error("[Quote] Failed to sync client:", err);
         }

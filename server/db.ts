@@ -1657,6 +1657,21 @@ export async function updateClient(id: number, data: Partial<InsertClient>) {
   return getClientById(id);
 }
 
+/**
+ * Phone is a weak identity: shared office lines / recycled numbers must not
+ * attach a new person's quote (and later membership spend) to another CRM row.
+ * Require compatible names when reusing a phone match.
+ */
+export function clientNamesCompatibleForMerge(
+  existingName: string | null | undefined,
+  incomingName: string | null | undefined
+): boolean {
+  const a = String(existingName ?? "").trim().toLowerCase();
+  const b = String(incomingName ?? "").trim().toLowerCase();
+  if (!a || !b) return true;
+  return a === b;
+}
+
 export async function upsertClientFromQuote(data: {
   name: string;
   company?: string;
@@ -1666,11 +1681,13 @@ export async function upsertClientFromQuote(data: {
   const db = await getDb();
   if (!db) throw new Error("DB not available");
 
-  // Try to find existing client by phone, then email, then name+company
+  // Try to find existing client by phone (name-gated), then email, then name+company
   let existing: Client | undefined;
   if (data.phone) {
     const [found] = await db.select().from(clients).where(eq(clients.phone, data.phone)).limit(1);
-    existing = found;
+    if (found && clientNamesCompatibleForMerge(found.name, data.name)) {
+      existing = found;
+    }
   }
   if (!existing && data.email) {
     const emailNorm = data.email.trim().toLowerCase();
@@ -1680,7 +1697,9 @@ export async function upsertClientFromQuote(data: {
         .from(clients)
         .where(sql`LOWER(${clients.email}) = ${emailNorm}`)
         .limit(1);
-      existing = found;
+      if (found && clientNamesCompatibleForMerge(found.name, data.name)) {
+        existing = found;
+      }
     }
   }
   if (!existing && data.name) {
