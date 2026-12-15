@@ -1,5 +1,5 @@
 import { extractHoursFromText } from "./quoteHoursText";
-import { isManagedSectionBItem } from "./quoteSectionB";
+import { isManagedSectionBItem, isQuoteWaivedPrice } from "./quoteSectionB";
 import { quotePricingMode } from "./quotePricingMode";
 
 export type QuoteItemQuantityLike = {
@@ -101,6 +101,9 @@ export function reconcileHourlyQuoteItems<T extends QuoteItemQuantityLike>(
 
     const qty = Number(item.quantity) || 0;
     const unitPrice = Number(item.unitPrice) || 0;
+    const rawAmount = Number(item.amount);
+    // Strikethrough waive: keep list unitPrice, amount must stay 0 through qty align.
+    const waived = isQuoteWaivedPrice(unitPrice, rawAmount, qty);
 
     // Qty 0 = unselected client-choice / menu option — never rewrite to hours.
     // Unit price 0 = not yet priced for selection — leave qty alone.
@@ -118,7 +121,7 @@ export function reconcileHourlyQuoteItems<T extends QuoteItemQuantityLike>(
         return {
           ...item,
           quantity: 1,
-          amount: unitPrice,
+          amount: waived ? 0 : unitPrice,
         };
       }
       return item;
@@ -136,7 +139,8 @@ export function reconcileHourlyQuoteItems<T extends QuoteItemQuantityLike>(
     return {
       ...item,
       quantity: hours,
-      amount: hours * unitPrice,
+      // Never un-waive: staff 豁免 is amount=0 with list unitPrice.
+      amount: waived ? 0 : hours * unitPrice,
     };
   });
 

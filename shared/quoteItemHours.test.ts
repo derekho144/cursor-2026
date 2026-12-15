@@ -210,6 +210,52 @@ describe("reconcileHourlyQuoteItems", () => {
     expect(items[2]).toMatchObject({ quantity: 0, amount: 0, unitPrice: 800 });
     expect(adjustments.every((a) => !/^B[12]\b/i.test(a.description))).toBe(true);
   });
+
+  it("preserves waived amount=0 when aligning qty to hours (first-save 豁免)", () => {
+    const { items, adjustments } = reconcileHourlyQuoteItems("corporate_event", [
+      {
+        description: "Event Photography (8 hours)",
+        quantity: 1,
+        unitPrice: 3200,
+        amount: 0, // staff waived before hours reconcile
+      },
+      {
+        description: "Transportation Fee",
+        quantity: 1,
+        unitPrice: 320,
+        amount: 320,
+      },
+    ]);
+    expect(adjustments).toHaveLength(1);
+    expect(items[0]).toMatchObject({ quantity: 8, unitPrice: 3200, amount: 0 });
+    expect(items[1]).toMatchObject({ quantity: 1, amount: 320 });
+  });
+
+  it("preserves waived amount when description hours change after prior waive", () => {
+    const { items, adjustments } = reconcileHourlyQuoteItems("corporate_event", [
+      {
+        description: "Event Photography (10 hours)",
+        quantity: 8, // was aligned to old 8h text, still waived
+        unitPrice: 3200,
+        amount: 0,
+      },
+    ]);
+    expect(adjustments).toHaveLength(1);
+    expect(items[0]).toMatchObject({ quantity: 10, unitPrice: 3200, amount: 0 });
+  });
+
+  it("preserves waived amount when flattening mistaken package qty=hours", () => {
+    const { items, adjustments } = reconcileHourlyQuoteItems("corporate_event", [
+      {
+        description: "PhotoBooth (2小時)",
+        quantity: 2,
+        unitPrice: 4500,
+        amount: 0,
+      },
+    ]);
+    expect(adjustments).toHaveLength(1);
+    expect(items[0]).toMatchObject({ quantity: 1, unitPrice: 4500, amount: 0 });
+  });
 });
 
 describe("looksLikeFlatPackageLineItem", () => {
