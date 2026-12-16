@@ -11,6 +11,8 @@ import {
   getLoyaltyEmailStats,
   LOYALTY_TIERS,
   calcTier,
+  getClientMembershipYearSpend,
+  resolveLoyaltyDiscountForYearSpend,
   resyncClientMembershipFromQuotes,
 } from "../db";
 import { getDb } from "../db";
@@ -122,14 +124,13 @@ export const loyaltyRouter = router({
     .input(z.object({ clientId: z.number() }))
     .query(async ({ input }) => {
       const membership = await getClientMembership(input.clientId);
-      if (!membership) return null;
-      const tierConfig = LOYALTY_TIERS[membership.tier as keyof typeof LOYALTY_TIERS];
-      return {
-        tier: membership.tier,
-        tierLabel: tierConfig?.label ?? membership.tier,
-        discount: tierConfig?.discount ?? 0,
-        totalSpend: Number(membership.totalSpend),
-      };
+      // Always derive tier/discount from current-year accepted spend — never trust
+      // cached membership.tier after a year boundary (or shoot-year move) without sync.
+      const yearSpend = await getClientMembershipYearSpend(input.clientId);
+      return resolveLoyaltyDiscountForYearSpend({
+        hasMembership: Boolean(membership),
+        yearSpend,
+      });
     }),
 
   /** 查詢推薦碼 */

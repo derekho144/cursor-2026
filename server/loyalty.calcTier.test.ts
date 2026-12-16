@@ -3,7 +3,7 @@
  * Unit tests for the calcTier pure function and LOYALTY_TIERS constants
  */
 import { describe, it, expect } from "vitest";
-import { calcTier, LOYALTY_TIERS } from "./db";
+import { calcTier, LOYALTY_TIERS, resolveLoyaltyDiscountForYearSpend } from "./db";
 
 describe("LOYALTY_TIERS", () => {
   it("should have 4 tiers defined", () => {
@@ -65,5 +65,36 @@ describe("calcTier", () => {
 
   it("should return black_diamond for very large spend", () => {
     expect(calcTier(999999999)).toBe("black_diamond");
+  });
+});
+
+describe("resolveLoyaltyDiscountForYearSpend", () => {
+  it("returns null when the client has never been enrolled", () => {
+    expect(
+      resolveLoyaltyDiscountForYearSpend({
+        hasMembership: false,
+        yearSpend: 99999,
+      })
+    ).toBeNull();
+  });
+
+  it("ignores stale prior-year spend and uses current-year YTD for discount", () => {
+    // Membership row may still say black_diamond from last year; yearSpend=0 after rollover.
+    const resolved = resolveLoyaltyDiscountForYearSpend({
+      hasMembership: true,
+      yearSpend: 0,
+    });
+    expect(resolved?.tier).toBe("silver");
+    expect(resolved?.discount).toBe(LOYALTY_TIERS.silver.discount);
+    expect(resolved?.totalSpend).toBe(0);
+  });
+
+  it("applies black_diamond only when current-year spend clears the threshold", () => {
+    const resolved = resolveLoyaltyDiscountForYearSpend({
+      hasMembership: true,
+      yearSpend: LOYALTY_TIERS.black_diamond.minSpend,
+    });
+    expect(resolved?.tier).toBe("black_diamond");
+    expect(resolved?.discount).toBe(LOYALTY_TIERS.black_diamond.discount);
   });
 });

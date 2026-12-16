@@ -16,7 +16,7 @@ import { desc, sql, eq } from "drizzle-orm";
 import {
   getFHJobsPendingFollowUp,
   markFollowUpSent,
-  resetFollowUpSentinel, getQuotesPendingReviewEmail, markReviewEmailSent, resetReviewEmailSentinel, getClientsForSeasonalEmail, getClientsForWinbackEmail, recordLoyaltyEmail, getClientMembership, getDb, createEmailInquiry } from "./db";
+  resetFollowUpSentinel, getQuotesPendingReviewEmail, markReviewEmailSent, resetReviewEmailSentinel, getClientsForSeasonalEmail, getClientsForWinbackEmail, recordLoyaltyEmail, getClientMembership, resyncClientMembershipFromQuotes, getDb, createEmailInquiry } from "./db";
 import { sendEmail } from "./resendEmail";
 import { runQuoteFollowUps } from "./gmailFollowUp";
 import { runWatchdog } from "./watchdog";
@@ -964,6 +964,13 @@ export async function runScheduledLoyaltyRemarketing(): Promise<void> {
     }
     for (const c of seasonalList) {
       if (!c.clientEmail || !c.clientId) continue;
+      // Heal cached YTD spend/tier before promising a discount — Jan window is
+      // exactly when last-year black_diamond/golden rows would otherwise stick.
+      try {
+        await resyncClientMembershipFromQuotes(c.clientId);
+      } catch (err) {
+        console.error(`[Scheduler] Loyalty seasonal resync failed for client ${c.clientId}:`, err);
+      }
       const membership = await getClientMembership(c.clientId);
       const tier = membership?.tier ?? "silver";
       const discount = TIER_DISCOUNT[tier] ?? 5;

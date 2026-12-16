@@ -2546,6 +2546,36 @@ export function calcTier(totalSpend: number): LoyaltyTier {
 }
 
 /**
+ * QuoteForm auto-discount must use **current-year** spend, not the cached
+ * `client_memberships.tier` / `totalSpend` columns. Those columns are only
+ * rewritten on accept / manual syncAll — after a calendar year rollover they
+ * still hold last year's high tier (up to black_diamond 60%) until someone
+ * clicks sync, which would silently undercharge new quotes.
+ *
+ * Returns null when the client has never been enrolled (no membership row).
+ */
+export function resolveLoyaltyDiscountForYearSpend(input: {
+  hasMembership: boolean;
+  yearSpend: number;
+}): {
+  tier: LoyaltyTier;
+  tierLabel: string;
+  discount: number;
+  totalSpend: number;
+} | null {
+  if (!input.hasMembership) return null;
+  const yearSpend = Number(input.yearSpend) || 0;
+  const tier = calcTier(yearSpend);
+  const tierConfig = LOYALTY_TIERS[tier];
+  return {
+    tier,
+    tierLabel: tierConfig.label,
+    discount: tierConfig.discount,
+    totalSpend: yearSpend,
+  };
+}
+
+/**
  * 會員制：指定年度已接受報價合計（預設今年）。
  * 有拍攝日按拍攝年；無拍攝日按開單年（與 Dashboard 成交歸屬一致）。
  */
