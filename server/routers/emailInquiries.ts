@@ -12,6 +12,10 @@ import {
   updateEmailInquiry,
   updateQuote,
   hasAlreadySentToEmail,
+  claimEmailInquiryConfirmSend,
+  releaseEmailInquiryConfirmSendClaim,
+  finalizeEmailInquiryConfirmSend,
+  isConfirmSendClaimSentinel,
 } from "../db";
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
@@ -1677,6 +1681,27 @@ export const emailInquiriesRouter = router({
       const toEmail = quote.clientEmail || inquiryRows.fromEmail;
       if (!toEmail) throw new TRPCError({ code: "BAD_REQUEST", message: "找不到收件人電郵地址" });
 
+      // Crash after SMTP left SENTINEL claim: finalize without re-sending.
+      if (isConfirmSendClaimSentinel(inquiryRows.autoRepliedAt)) {
+        await finalizeEmailInquiryConfirmSend(input.id);
+        if (quote.status === "draft") {
+          await updateQuote(inquiryRows.quoteId!, { status: "sent" });
+        }
+        console.log(
+          `[EmailInquiry] confirmSendQuote: recovered post-SMTP claim for inquiry ${input.id} → ${toEmail} (no re-send)`
+        );
+        return { success: true, sentTo: toEmail, recovered: true };
+      }
+
+      // Claim BEFORE SMTP so double-click / concurrent confirm cannot duplicate the quotation email.
+      const claimed = await claimEmailInquiryConfirmSend(input.id);
+      if (!claimed) {
+        throw new TRPCError({
+          code: "BAD_REQUEST",
+          message: "此詢價正在發送或已發送，請重新整理後再試",
+        });
+      }
+
       // Build email content
       const emailSubject = input.emailSubject || `JD Studio HK Quotation - ${quote.quoteNumber}`;
       const emailBody = input.emailBody || `Dear ${quote.clientName || "Sir/Madam"},
@@ -1695,6 +1720,7 @@ Web: https://jdstudiohk.com/`;
       const gmailUser = process.env.GMAIL_USER;
       const gmailPassword = process.env.GMAIL_APP_PASSWORD;
       if (!gmailUser || !gmailPassword) {
+        await releaseEmailInquiryConfirmSendClaim(input.id);
         throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: "郵件設定未完成，請聯絡管理員" });
       }
 
@@ -1704,32 +1730,43 @@ Web: https://jdstudiohk.com/`;
 <div style="background:#f5f5f5;padding:15px 30px;font-size:12px;color:#888"><p style="margin:0">JD Studio &middot; Hong Kong &nbsp;|&nbsp; info.exposurehk@gmail.com &nbsp;|&nbsp; www.jdstudiohk.com</p></div>
 </div>`;
 
-      const sendResult = await sendEmail({
-        to: toEmail,
-        subject: emailSubject,
-        html: htmlBody,
-        text: emailBody,
-        tags: [{ name: "type", value: "inquiry_quote" }, { name: "inquiryId", value: String(input.id) }],
-      });
+      let smtpSucceeded = false;
+      try {
+        const sendResult = await sendEmail({
+          to: toEmail,
+          subject: emailSubject,
+          html: htmlBody,
+          text: emailBody,
+          tags: [{ name: "type", value: "inquiry_quote" }, { name: "inquiryId", value: String(input.id) }],
+        });
 
-      if (!sendResult.success) {
-        throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: `郵件發送失敗：${sendResult.error}` });
+        if (!sendResult.success) {
+          await releaseEmailInquiryConfirmSendClaim(input.id);
+          throw new TRPCError({ code: "INTERNAL_SERVER_ERROR", message: `郵件發送失敗：${sendResult.error}` });
+        }
+        smtpSucceeded = true;
+
+        // Keep claim if finalize fails — never release after successful SMTP (would allow duplicate).
+        const finalized = await finalizeEmailInquiryConfirmSend(input.id);
+        if (!finalized) {
+          console.error(
+            `[EmailInquiry] confirmSendQuote: SMTP ok but finalize missed for inquiry ${input.id}; claim retained`
+          );
+        }
+
+        // Update quote status to sent if still draft
+        if (quote.status === "draft") {
+          await updateQuote(inquiryRows.quoteId!, { status: "sent" });
+        }
+
+        console.log(`[EmailInquiry] confirmSendQuote: Sent quote email via Resend to ${toEmail} for inquiry ${input.id} (id: ${sendResult.messageId})`);
+        return { success: true, sentTo: toEmail };
+      } catch (err) {
+        if (!smtpSucceeded) {
+          await releaseEmailInquiryConfirmSendClaim(input.id).catch(() => {});
+        }
+        throw err;
       }
-
-      // Update inquiry status to approved (sent)
-      await updateEmailInquiry(input.id, {
-        status: "approved",
-        autoRepliedAt: new Date(),
-        processedAt: new Date(),
-      });
-
-      // Update quote status to sent if still draft
-      if (quote.status === "draft") {
-        await updateQuote(inquiryRows.quoteId!, { status: "sent" });
-      }
-
-      console.log(`[EmailInquiry] confirmSendQuote: Sent quote email via Resend to ${toEmail} for inquiry ${input.id} (id: ${sendResult.messageId})`);
-      return { success: true, sentTo: toEmail };
     }),
 
   // Reject / ignore inquiry

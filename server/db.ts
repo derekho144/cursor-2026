@@ -1898,6 +1898,81 @@ export async function updateEmailInquiry(id: number, data: Partial<InsertEmailIn
   return row;
 }
 
+/**
+ * Claim sentinel for confirmSendQuote — stamps auto_replied_at before SMTP so a
+ * double-click / concurrent confirm / crash-after-send cannot send the quotation twice.
+ * Distinct from follow_up_sent_at SENTINEL (FH 24h follow-up).
+ */
+export const CONFIRM_SEND_CLAIM_SENTINEL = new Date("1970-01-01T00:00:01.000Z");
+
+export function isConfirmSendClaimSentinel(
+  value: Date | string | null | undefined
+): boolean {
+  if (value == null) return false;
+  const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
+  return Number.isFinite(ms) && ms === CONFIRM_SEND_CLAIM_SENTINEL.getTime();
+}
+
+function confirmSendClaimAffectedRows(result: unknown): number {
+  const r = result as
+    | { affectedRows?: number }
+    | Array<{ affectedRows?: number }>
+    | null
+    | undefined;
+  if (Array.isArray(r)) return Number(r[0]?.affectedRows ?? 0);
+  return Number(r?.affectedRows ?? 0);
+}
+
+/**
+ * Atomically claim a pending_send inquiry for quotation email send.
+ * Returns false when another confirm already claimed it or status is no longer pending_send.
+ */
+export async function claimEmailInquiryConfirmSend(id: number): Promise<boolean> {
+  const db = await getDb();
+  if (!db) return false;
+  const result = await db.execute(sql`
+    UPDATE email_inquiries
+    SET auto_replied_at = ${CONFIRM_SEND_CLAIM_SENTINEL}
+    WHERE id = ${id}
+      AND status = 'pending_send'
+      AND auto_replied_at IS NULL
+  `);
+  return confirmSendClaimAffectedRows(result) > 0;
+}
+
+/** Release confirm-send claim after SMTP failure so staff can retry. */
+export async function releaseEmailInquiryConfirmSendClaim(id: number): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.execute(sql`
+    UPDATE email_inquiries
+    SET auto_replied_at = NULL
+    WHERE id = ${id}
+      AND status = 'pending_send'
+      AND auto_replied_at = ${CONFIRM_SEND_CLAIM_SENTINEL}
+  `);
+}
+
+/**
+ * Finalize after successful SMTP (or recover a post-SMTP crash that left the claim).
+ * Does not clear the claim on failure — keep SENTINEL so a retry cannot double-send.
+ */
+export async function finalizeEmailInquiryConfirmSend(id: number): Promise<boolean> {
+  const db = await getDb();
+  if (!db) return false;
+  const now = new Date();
+  const result = await db.execute(sql`
+    UPDATE email_inquiries
+    SET status = 'approved',
+        auto_replied_at = ${now},
+        processed_at = ${now}
+    WHERE id = ${id}
+      AND status = 'pending_send'
+      AND auto_replied_at = ${CONFIRM_SEND_CLAIM_SENTINEL}
+  `);
+  return confirmSendClaimAffectedRows(result) > 0;
+}
+
 // Known bot/preview User-Agent patterns
 const BOT_UA_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   // ── Search engine crawlers ──────────────────────────────────────────────
