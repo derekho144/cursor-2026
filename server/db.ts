@@ -3370,12 +3370,91 @@ export async function listUnmatchedAdsWhatsappClicks(limit = 50) {
     })
     .from(whatsappClickEvents)
     .where(
-      sql`(${whatsappClickEvents.gclid} IS NOT NULL AND ${whatsappClickEvents.gclid} != '')
-        OR ${whatsappClickEvents.source} = 'google_ads'
-        OR (${whatsappClickEvents.adsCampaignId} IS NOT NULL AND ${whatsappClickEvents.adsCampaignId} != '')`
+      and(
+        isNull(whatsappClickEvents.matchedPhone),
+        sql`((${whatsappClickEvents.gclid} IS NOT NULL AND ${whatsappClickEvents.gclid} != '')
+          OR ${whatsappClickEvents.source} = 'google_ads'
+          OR (${whatsappClickEvents.adsCampaignId} IS NOT NULL AND ${whatsappClickEvents.adsCampaignId} != ''))`
+      )
     )
     .orderBy(desc(whatsappClickEvents.clickedAt))
     .limit(limit);
+}
+
+/** Normalize drizzle/mysql2 update result shapes to affectedRows. */
+export function adsWhatsappClickClaimAffectedRows(result: unknown): number {
+  const r = result as
+    | { affectedRows?: number }
+    | Array<{ affectedRows?: number }>
+    | null
+    | undefined;
+  if (Array.isArray(r)) return Number(r[0]?.affectedRows ?? 0);
+  return Number(r?.affectedRows ?? 0);
+}
+
+/**
+ * Atomically claim an Ads WA click for one inbound phone.
+ * Returns false when another inbound already stamped matched_phone
+ * (prevents concurrent webhooks attaching the same gclid → duplicate OCI).
+ */
+export async function claimAdsWhatsappClick(
+  clickId: number,
+  phone: string
+): Promise<boolean> {
+  const db = await getDb();
+  if (!db || !Number.isFinite(clickId) || clickId <= 0) return false;
+  const phoneNorm = String(phone || "").replace(/\D/g, "");
+  if (!phoneNorm) return false;
+  const result = await db
+    .update(whatsappClickEvents)
+    .set({ matchedPhone: phoneNorm })
+    .where(
+      and(
+        eq(whatsappClickEvents.id, clickId),
+        isNull(whatsappClickEvents.matchedPhone)
+      )
+    );
+  return adsWhatsappClickClaimAffectedRows(result) > 0;
+}
+
+/**
+ * Claim if unmatched, or succeed when this phone already owns the click.
+ * Used by retroactive attribution (inbound arrived before a unique match).
+ */
+export async function ensureAdsWhatsappClickMatchedToPhone(
+  clickId: number,
+  phone: string
+): Promise<boolean> {
+  if (await claimAdsWhatsappClick(clickId, phone)) return true;
+  const db = await getDb();
+  if (!db) return false;
+  const phoneNorm = String(phone || "").replace(/\D/g, "");
+  if (!phoneNorm) return false;
+  const rows = await db
+    .select({ matchedPhone: whatsappClickEvents.matchedPhone })
+    .from(whatsappClickEvents)
+    .where(eq(whatsappClickEvents.id, clickId))
+    .limit(1);
+  const existing = String(rows[0]?.matchedPhone || "").replace(/\D/g, "");
+  return existing === phoneNorm;
+}
+
+/**
+ * Pure decision for inbound Ads match after pickAdsClickForInbound:
+ * only persist matchedClickId when the click claim succeeds.
+ */
+export function resolveInboundAdsClickClaim(input: {
+  pickedClickId: number | null;
+  claimSucceeded: boolean;
+  pickReason: string;
+}): { clickId: number | null; reason: string } {
+  if (!input.pickedClickId) {
+    return { clickId: null, reason: input.pickReason || "none" };
+  }
+  if (!input.claimSucceeded) {
+    return { clickId: null, reason: "claim_lost" };
+  }
+  return { clickId: input.pickedClickId, reason: input.pickReason };
 }
 
 /** Read the click attribution attached to one WhatsApp inbound message. */
@@ -3421,28 +3500,41 @@ export async function recordWhatsappInboundMessage(opts: {
     return getWhatsappInboundById(existing[0].id);
   }
 
-  const { pickAdsClickForInbound } = await import("./_core/whatsappCloud");
+  const { pickAdsClickForInbound, normalizeWaPhone } = await import(
+    "./_core/whatsappCloud"
+  );
   const messageAt = opts.waTimestamp ?? new Date();
   const candidates = await listUnmatchedAdsWhatsappClicks(40);
   const match = pickAdsClickForInbound(candidates, messageAt);
+  const phoneNorm =
+    normalizeWaPhone(opts.fromPhone) ||
+    String(opts.fromPhone || "").replace(/\D/g, "");
+
+  // Claim before insert so concurrent webhook deliveries cannot both attach
+  // the same click (distinct inbound ids → duplicate jd-wa-inbound-{id} OCI).
+  let claimedClickId: number | null = null;
+  let matchReason: string = match.reason;
+  if (match.clickId) {
+    const claimed = await claimAdsWhatsappClick(match.clickId, phoneNorm);
+    const resolved = resolveInboundAdsClickClaim({
+      pickedClickId: match.clickId,
+      claimSucceeded: claimed,
+      pickReason: match.reason,
+    });
+    claimedClickId = resolved.clickId;
+    matchReason = resolved.reason;
+  }
 
   await db.insert(whatsappInboundMessages).values({
     waMessageId: opts.waMessageId,
-    fromPhone: opts.fromPhone,
+    fromPhone: phoneNorm || opts.fromPhone,
     contactName: opts.contactName ?? null,
     body: opts.body ?? null,
     waTimestamp: opts.waTimestamp ?? null,
-    matchedClickId: match.clickId,
-    matchReason: match.reason,
+    matchedClickId: claimedClickId,
+    matchReason,
     rawJson: opts.rawJson ?? null,
   });
-
-  if (match.clickId) {
-    await db
-      .update(whatsappClickEvents)
-      .set({ matchedPhone: opts.fromPhone })
-      .where(eq(whatsappClickEvents.id, match.clickId));
-  }
 
   const rows = await db
     .select()
@@ -3550,8 +3642,8 @@ export async function getAdsAttributionForPhone(phone: string) {
   }
 
   // Retroactive last-click match for inbounds that arrived while multiple
-  // unmatched Ads clicks blocked the old "exactly one" rule. Allow clicks
-  // already stamped with this same phone.
+  // unmatched Ads clicks blocked the old "exactly one" rule. Claim atomically
+  // (or reuse a click already stamped with this same phone).
   if (!withClick?.matchedClickId && inbounds[0]) {
     const messageAt =
       inbounds[0].waTimestamp ?? inbounds[0].createdAt ?? new Date();
@@ -3560,19 +3652,21 @@ export async function getAdsAttributionForPhone(phone: string) {
       allowMatchedPhone: normalized,
     });
     if (match.clickId) {
-      await db
-        .update(whatsappInboundMessages)
-        .set({ matchedClickId: match.clickId, matchReason: match.reason })
-        .where(eq(whatsappInboundMessages.id, inbounds[0].id));
-      await db
-        .update(whatsappClickEvents)
-        .set({ matchedPhone: normalized })
-        .where(eq(whatsappClickEvents.id, match.clickId));
-      withClick = {
-        ...inbounds[0],
-        matchedClickId: match.clickId,
-        matchReason: match.reason,
-      };
+      const owned = await ensureAdsWhatsappClickMatchedToPhone(
+        match.clickId,
+        normalized
+      );
+      if (owned) {
+        await db
+          .update(whatsappInboundMessages)
+          .set({ matchedClickId: match.clickId, matchReason: match.reason })
+          .where(eq(whatsappInboundMessages.id, inbounds[0].id));
+        withClick = {
+          ...inbounds[0],
+          matchedClickId: match.clickId,
+          matchReason: match.reason,
+        };
+      }
     }
   }
 
