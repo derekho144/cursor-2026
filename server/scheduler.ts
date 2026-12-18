@@ -376,11 +376,18 @@ export async function runScheduledFreehunterScrape(): Promise<void> {
  */
 export async function runScheduledGmailScan(): Promise<void> {
   await withSchedulerLock("gmail-scan", 25 * 60 * 1000, async () => {
+  // Share in-process mutex with startManualGmailScan so same-Node manual+scheduled
+  // cannot both runEmailScan (HV meeting claim still guards cross-process races).
+  if (gmailScanInProgress) {
+    console.log("[Scheduler] Gmail scan skipped (another scan already in progress)");
+    return;
+  }
   if (!isWithinScanHours()) {
     console.log("[Scheduler] Gmail scan skipped (outside active hours 09:00-21:00 HKT)");
     return;
   }
 
+  gmailScanInProgress = true;
   console.log("[Scheduler] Starting scheduled Gmail scan...");
   try {
     const result = await runEmailScan(30);
@@ -405,6 +412,8 @@ export async function runScheduledGmailScan(): Promise<void> {
     const msg = err instanceof Error ? err.message : String(err);
     console.error("[Scheduler] Gmail scan error:", err);
     await recordGmailScanResult({ ok: false, error: msg });
+  } finally {
+    gmailScanInProgress = false;
   }
   }); // end withSchedulerLock("gmail-scan")
 }

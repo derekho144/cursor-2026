@@ -1872,6 +1872,108 @@ export async function hasAlreadySentToEmail(fromEmail: string): Promise<boolean>
   return !!row;
 }
 
+/**
+ * Claim sentinel for HV meeting auto/manual send — stamps meeting_scheduled_at
+ * before SMTP so concurrent Gmail scans (manual + scheduled) cannot double-mail
+ * the same fromEmail. Distinct from follow_up_sent_at / confirm-send SENTINELs.
+ */
+export const HV_MEETING_CLAIM_SENTINEL = new Date("1970-01-01T00:00:01.000Z");
+
+export function isHvMeetingClaimSentinel(
+  value: Date | string | null | undefined
+): boolean {
+  if (value == null || value === "") return false;
+  const ms = value instanceof Date ? value.getTime() : new Date(value).getTime();
+  return Number.isFinite(ms) && ms === HV_MEETING_CLAIM_SENTINEL.getTime();
+}
+
+function hvMeetingClaimAffectedRows(result: unknown): number {
+  const r = result as
+    | { affectedRows?: number }
+    | Array<{ affectedRows?: number }>
+    | null
+    | undefined;
+  if (Array.isArray(r)) return Number(r[0]?.affectedRows ?? 0);
+  return Number(r?.affectedRows ?? 0);
+}
+
+/**
+ * Atomically claim the right to send a meeting email for this inquiry+fromEmail.
+ * Wins only when this row is still pending_meeting, it is the oldest such row for
+ * the address, and no sibling already has meeting_scheduled/meeting_done (incl. claim).
+ */
+export async function claimHvMeetingEmailSend(
+  inquiryId: number,
+  fromEmail: string
+): Promise<boolean> {
+  const db = await getDb();
+  if (!db) return false;
+  const email = fromEmail.trim();
+  if (!email) return false;
+  const result = await db.execute(sql`
+    UPDATE email_inquiries
+    SET meeting_status = 'meeting_scheduled',
+        meeting_scheduled_at = ${HV_MEETING_CLAIM_SENTINEL}
+    WHERE id = ${inquiryId}
+      AND meeting_status = 'pending_meeting'
+      AND id = (
+        SELECT id FROM (
+          SELECT MIN(id) AS id FROM email_inquiries
+          WHERE from_email = ${email}
+            AND meeting_status = 'pending_meeting'
+        ) AS oldest_pending
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM (
+          SELECT id FROM email_inquiries
+          WHERE from_email = ${email}
+            AND meeting_status IN ('meeting_scheduled', 'meeting_done')
+        ) AS already_sent
+      )
+  `);
+  return hvMeetingClaimAffectedRows(result) > 0;
+}
+
+/** Release HV meeting claim after SMTP failure so admin / next scan can retry. */
+export async function releaseHvMeetingEmailSendClaim(inquiryId: number): Promise<void> {
+  const db = await getDb();
+  if (!db) return;
+  await db.execute(sql`
+    UPDATE email_inquiries
+    SET meeting_status = 'pending_meeting',
+        meeting_scheduled_at = NULL
+    WHERE id = ${inquiryId}
+      AND meeting_status = 'meeting_scheduled'
+      AND (
+        meeting_scheduled_at = ${HV_MEETING_CLAIM_SENTINEL}
+        OR meeting_scheduled_at = '1970-01-01 00:00:01'
+      )
+  `);
+}
+
+/**
+ * Finalize after successful SMTP (or recover a post-SMTP crash that left the claim).
+ * Keeps meeting_scheduled; clears SENTINEL so UI does not show epoch as meeting time.
+ */
+export async function finalizeHvMeetingEmailSend(inquiryId: number): Promise<boolean> {
+  const db = await getDb();
+  if (!db) return false;
+  const now = new Date();
+  const result = await db.execute(sql`
+    UPDATE email_inquiries
+    SET meeting_status = 'meeting_scheduled',
+        processed_at = ${now},
+        meeting_scheduled_at = NULL
+    WHERE id = ${inquiryId}
+      AND meeting_status = 'meeting_scheduled'
+      AND (
+        meeting_scheduled_at = ${HV_MEETING_CLAIM_SENTINEL}
+        OR meeting_scheduled_at = '1970-01-01 00:00:01'
+      )
+  `);
+  return hvMeetingClaimAffectedRows(result) > 0;
+}
+
 export async function getEmailInquiries(opts: { status?: string; limit?: number; offset?: number }) {
   const db = await getDb();
   if (!db) return { data: [], total: 0 };

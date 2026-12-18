@@ -12,6 +12,10 @@ import {
   updateEmailInquiry,
   updateQuote,
   hasAlreadySentToEmail,
+  claimHvMeetingEmailSend,
+  releaseHvMeetingEmailSendClaim,
+  finalizeHvMeetingEmailSend,
+  isHvMeetingClaimSentinel,
 } from "../db";
 import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
@@ -1405,29 +1409,49 @@ export async function runEmailScan(maxResults = 20): Promise<{ scanned: number; 
 
     // AI 高信心度 + 非 FH 來源 + 高價值：自動發送預約會議電郵，不發報價
     // 使用 Gmail SMTP 直接發送，確保寄件人是 info.exposurehk@gmail.com（非 Resend onboarding 地址）
-    // 防止重複發送：若已曾向此 email 發送過任何郵件，跳過
+    // 防止重複發送：claim-before-SMTP（手動+排程掃描可並發）；hasAlreadySentToEmail 為快速路徑
     const alreadySentHV = fromEmail ? await hasAlreadySentToEmail(fromEmail) : false;
-    if (isHighValue && inquiry && meetingEmailDraft && !alreadySentHV) {
-      try {
-        const htmlMeeting = buildMeetingEmailHtml(meetingEmailDraft, inquiry.id);
-        const gmailResult = await sendViaGmail({
-          to: fromEmail || "unknown@unknown.com",
-          subject: `Re: ${subject || "Your Photography Inquiry"}`,
-          html: htmlMeeting,
-          text: meetingEmailDraft,
-        });
-        if (gmailResult.success) {
-          await updateEmailInquiry(inquiry.id, {
-            meetingStatus: "meeting_scheduled",
-            processedAt: new Date(),
+    if (isHighValue && inquiry && meetingEmailDraft && fromEmail && !alreadySentHV) {
+      // Claim BEFORE SMTP so concurrent manual+scheduled scans cannot both mail this fromEmail.
+      const claimed = await claimHvMeetingEmailSend(inquiry.id, fromEmail);
+      if (!claimed) {
+        console.log(
+          `[EmailInquiry] High-value inquiry ${inquiry.id}: skip meeting email (claim lost / already sent to ${fromEmail})`
+        );
+      } else {
+        let smtpSucceeded = false;
+        try {
+          const htmlMeeting = buildMeetingEmailHtml(meetingEmailDraft, inquiry.id);
+          const gmailResult = await sendViaGmail({
+            to: fromEmail,
+            subject: `Re: ${subject || "Your Photography Inquiry"}`,
+            html: htmlMeeting,
+            text: meetingEmailDraft,
           });
-          console.log(`[EmailInquiry] High-value inquiry ${inquiry.id} (HK$${estimatedTotal}): auto-sent meeting email to ${fromEmail} (msgId: ${gmailResult.messageId})`);
-        } else {
-          console.error(`[EmailInquiry] High-value inquiry ${inquiry.id}: Gmail send FAILED, status NOT updated. Error: ${gmailResult.error}`);
-          // Keep meetingStatus as pending_meeting so admin can retry manually
+          if (gmailResult.success) {
+            smtpSucceeded = true;
+            // Keep claim if finalize fails — never release after successful SMTP (would allow duplicate).
+            const finalized = await finalizeHvMeetingEmailSend(inquiry.id);
+            if (!finalized) {
+              console.error(
+                `[EmailInquiry] High-value inquiry ${inquiry.id}: SMTP ok but finalize missed; claim retained`
+              );
+            }
+            console.log(
+              `[EmailInquiry] High-value inquiry ${inquiry.id} (HK$${estimatedTotal}): auto-sent meeting email to ${fromEmail} (msgId: ${gmailResult.messageId})`
+            );
+          } else {
+            await releaseHvMeetingEmailSendClaim(inquiry.id);
+            console.error(
+              `[EmailInquiry] High-value inquiry ${inquiry.id}: Gmail send FAILED, claim released. Error: ${gmailResult.error}`
+            );
+          }
+        } catch (e) {
+          if (!smtpSucceeded) {
+            await releaseHvMeetingEmailSendClaim(inquiry.id).catch(() => {});
+          }
+          console.error("[EmailInquiry] Failed to auto-send meeting email:", e);
         }
-      } catch (e) {
-        console.error("[EmailInquiry] Failed to auto-send meeting email:", e);
       }
     }
     // AI 高信心度 + 非 FH 來源 + 非高價值 + 需求夠清晰：自動建立草稿報價單，等待管理員確認後發送
@@ -1776,27 +1800,56 @@ Web: https://jdstudiohk.com/`;
       const { getEmailInquiryById } = await import("../db");
       const inquiry = await getEmailInquiryById(input.id);
       if (!inquiry) throw new TRPCError({ code: "NOT_FOUND", message: "Inquiry not found" });
-      // Use Gmail SMTP directly (sendViaGmail) to ensure reliable delivery
-      // Build branded HTML email with WhatsApp CTA button
-      const htmlBody = buildMeetingEmailHtml(input.emailBody, input.id);
-      const result = await sendViaGmail({
-        to: inquiry.fromEmail,
-        subject: `Re: ${inquiry.subject || "Your Photography Inquiry"}`,
-        html: htmlBody,
-        text: input.emailBody,
-      });
-      if (!result.success) {
+
+      // Crash after SMTP left SENTINEL: finalize without re-sending.
+      if (isHvMeetingClaimSentinel(inquiry.meetingScheduledAt)) {
+        await finalizeHvMeetingEmailSend(input.id);
+        console.log(
+          `[EmailInquiry] sendMeetingEmail: recovered post-SMTP claim for inquiry ${input.id} → ${inquiry.fromEmail} (no re-send)`
+        );
+        return { success: true, messageId: null, recovered: true };
+      }
+
+      // Claim BEFORE SMTP so double-click / concurrent auto-scan cannot duplicate.
+      const claimed = await claimHvMeetingEmailSend(input.id, inquiry.fromEmail);
+      if (!claimed) {
         throw new TRPCError({
-          code: "INTERNAL_SERVER_ERROR",
-          message: `郵件發送失敗：${result.error ?? "Gmail SMTP error"}`,
+          code: "BAD_REQUEST",
+          message: "此詢價的會議電郵正在發送或已發送，請重新整理後再試",
         });
       }
-      await updateEmailInquiry(input.id, {
-        meetingStatus: "meeting_scheduled",
-        processedAt: new Date(),
-      });
-      console.log(`[EmailInquiry] sendMeetingEmail: Sent to ${inquiry.fromEmail} (msgId: ${result.messageId})`);
-      return { success: true, messageId: result.messageId };
+
+      let smtpSucceeded = false;
+      try {
+        const htmlBody = buildMeetingEmailHtml(input.emailBody, input.id);
+        const result = await sendViaGmail({
+          to: inquiry.fromEmail,
+          subject: `Re: ${inquiry.subject || "Your Photography Inquiry"}`,
+          html: htmlBody,
+          text: input.emailBody,
+        });
+        if (!result.success) {
+          await releaseHvMeetingEmailSendClaim(input.id);
+          throw new TRPCError({
+            code: "INTERNAL_SERVER_ERROR",
+            message: `郵件發送失敗：${result.error ?? "Gmail SMTP error"}`,
+          });
+        }
+        smtpSucceeded = true;
+        const finalized = await finalizeHvMeetingEmailSend(input.id);
+        if (!finalized) {
+          console.error(
+            `[EmailInquiry] sendMeetingEmail: SMTP ok but finalize missed for inquiry ${input.id}; claim retained`
+          );
+        }
+        console.log(`[EmailInquiry] sendMeetingEmail: Sent to ${inquiry.fromEmail} (msgId: ${result.messageId})`);
+        return { success: true, messageId: result.messageId };
+      } catch (err) {
+        if (!smtpSucceeded) {
+          await releaseHvMeetingEmailSendClaim(input.id).catch(() => {});
+        }
+        throw err;
+      }
     }),
 
   // Generate a personalised meeting email draft using LLM
